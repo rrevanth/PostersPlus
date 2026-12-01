@@ -104,7 +104,7 @@ def _opts(q: dict) -> dict:
         "angle": _num(q.get("angle"), 20, -45, 45), "tile_w": _num(q.get("tile_w"), 0, .15, .8),
         "cx": _num(q.get("carousel_x"), 0, 0, 1), "logo_scale": _num(q.get("logo_scale"), 1, .3, 2),
         "chip": q.get("chip") == "1", "bg_mode": q.get("bg_mode", ""), "carousel": q.get("carousel", "right"), "lighting": q.get("lighting", "studio"), "palette": q.get("palette", ""),
-        "cascade": q.get("text") == "behind",
+        "cascade": q.get("text") == "behind", "cascade_auto": q.get("text", "auto") == "auto",
     }
 
 
@@ -317,6 +317,16 @@ def ink(logo: Image.Image, bg: tuple[int, int, int], mode: str) -> Image.Image:
     """Logo drawn for its background: white on dark or saturated colour, black on light, or untouched."""
     if mode == "color":
         return logo.convert("RGBA")
+    if mode in ("auto", "white"):
+        la = np.asarray(logo.convert("RGBA").getchannel("A")).astype(np.float32) / 255
+        bb = Image.fromarray((la > .03).astype(np.uint8) * 255).getbbox()
+        if bb:
+            box = la[bb[1]:bb[3], bb[0]:bb[2]]
+            if (box > .5).mean() < .10:  # hairline artwork: it vanishes when drawn as-is
+                a = Image.fromarray((np.clip(la * 2.6, 0, 1) * 255).astype(np.uint8), "L").filter(ImageFilter.MaxFilter(3))
+                out = Image.new("RGBA", logo.size, (20, 20, 22, 255) if _lum(bg) > 175 else (255, 255, 255, 255))
+                out.putalpha(a)
+                return out
     if mode == "auto" and logo_color(logo) is not None and abs(_lum(logo_color(logo)) - _lum(bg)) > 70:
         return logo.convert("RGBA")  # a coloured mark that already stands out (Hulu green on black)
     if mode == "auto":
@@ -511,16 +521,19 @@ def render_carousel(a: dict) -> Image.Image:
             else range(-3, 4) if land else range(-2, 2))
     if wide and land and place != "full":  # 16:9 tiles are wider, so one column fewer keeps the text side clear
         cols = range(-2, 1) if place == "left" else range(-1, 2)
-    if o.get("cascade") and land and a.get("logo") is None:
+    words = (a.get("title") or "").split()
+    short = bool(words) and len("".join(words)) <= 12 and len(words) <= 3
+    if (o.get("cascade") or (o.get("cascade_auto") and short)) and land and a.get("logo") is None:
         # The title set very large on the ground layer; the poster grid then lands on top of its right part, so the
         # type reads as part of the picture.  Shadow off: the posters' own shadows give the depth.
-        big = dict(o, text_size=o["text_size"] or .30, shadow=False)
-        img = draw_title(img, a["title"], a["sub"], area=(int(W * .05), 0, int(W * .78), H), anchor="mid", max_lines=2, o=big)
-        # Posters start 12% inside the title's right end: the type goes behind them, the last letter stays readable.
+        big = dict(o, text_size=o["text_size"] or .30, shadow=False, font=o.get("font") or "oswald")
+        img = draw_title(img, a["title"], a["sub"], area=(int(W * .05), 0, int(W * .60), H), anchor="mid", max_lines=2, o=big)
         text_right = int(W * .05) + _LAST["w"]
+        # The rotated grid's leftmost tiles reach ~1.9 column widths left of its centre at mid-height; put that edge
+        # ~8% of a tile inside the title's last letter, so only the end of the word slips behind the posters.
         gw = tw * 1.075
-        cx_px = text_right - gw * .12 + gw * 1.5
-        cx_cascade = min(.92, max(.55, cx_px / W))
+        cx_px = text_right - tw * .08 + gw * 1.9
+        cx_cascade = min(.95, max(.60, cx_px / W))
         img.alpha_composite(tilted_grid(tiles, W, H, tile_w=tw, cols=range(-1, 2), angle=o["angle"], centre=(cx_cascade, cy),
                                         seed=a["seed"], ratio=9 / 16 if wide else 1.5))
         return vignette(img, o["vig"] if o["vig"] >= 0 else .3)
@@ -851,7 +864,17 @@ async def _assemble(client, key: str, q: dict) -> dict:
             if len(posters) >= 16:
                 break
     backdrops: list[Image.Image] = []
-    if style in ("fanart", "country") and items:
+    if style == "fanart" and q.get("backdrop_query"):  # franchise: backdrop from the same show/film as its logo
+        order = ("tv", "movie") if q.get("title_logo") == "tv" else ("movie", "tv")
+        for mt in order:
+            r = await _jget(client, f"{_TMDB}/search/{mt}", api_key=key, query=q["backdrop_query"])
+            hit = next(iter((r or {}).get("results") or []), None)
+            if hit:
+                bd = await _textless_backdrop(client, key, {"media": mt, "id": hit["id"], "backdrop_path": hit.get("backdrop_path")})
+                if bd:
+                    backdrops.append(bd)
+                    break
+    if style in ("fanart", "country") and items and not backdrops:
         pool = items[:8]
         random.Random(seed_for_pick(q)).shuffle(pool)
         for it in pool[:4]:
@@ -903,7 +926,7 @@ async def _assemble(client, key: str, q: dict) -> dict:
 # ───────────────────────── route ─────────────────────────
 _QUERY_KEYS = ("style", "title", "sub", "shape", "items", "discover", "trending", "mdblist", "collection", "person", "name", "subject", "tile", "catalog",
                "font", "text_color", "text_size", "align", "case", "shadow", "bg_color2", "bg_img", "vignette", "shade",
-               "angle", "tile_w", "carousel_x", "logo_scale", "carousel", "logo_title", "lighting", "look", "chip", "side", "bg_mode", "title_logo", "logo_query", "palette", "text", "brand", "logo",
+               "angle", "tile_w", "carousel_x", "logo_scale", "carousel", "logo_title", "lighting", "look", "chip", "side", "bg_mode", "title_logo", "logo_query", "backdrop_query", "palette", "text", "brand", "logo",
                "logo_mode", "color", "bg", "country", "seed", "ttl")
 
 
