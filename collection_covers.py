@@ -50,8 +50,34 @@ _HUES = {"crimson": 350, "orange": 25, "gold": 48, "green": 125, "teal": 180, "b
 
 
 # ───────────────────────── small drawing helpers (pure Pillow / numpy) ─────────────────────────
-def _font(size: int) -> ImageFont.FreeTypeFont:
-    return ImageFont.truetype(_FONT, max(8, int(size)))
+_FONTS = {"inter": "Inter-Bold.ttf", "manrope": "Manrope-Bold.ttf", "montserrat": "Montserrat-Bold.ttf",
+          "bebas": "BebasNeue-Bold.ttf", "barlow": "BarlowCondensed-Bold.ttf", "exo": "Exo2-Bold.ttf",
+          "fira": "FiraSans-Bold.ttf", "serif": "NotoSerif-Bold.ttf", "almarai": "Almarai-Bold.ttf"}
+
+
+def _font(size: int, name: str | None = None) -> ImageFont.FreeTypeFont:
+    path = os.path.join(_FONT_DIR, _FONTS.get((name or "").lower(), "Inter-Bold.ttf"))
+    return ImageFont.truetype(path if os.path.exists(path) else _FONT, max(8, int(size)))
+
+
+def _num(v, default: float, lo: float, hi: float) -> float:
+    try:
+        return max(lo, min(hi, float(v)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _opts(q: dict) -> dict:
+    """Style options from the query (all optional)."""
+    return {
+        "font": q.get("font", ""), "text_color": _hex(q.get("text_color")) or (255, 255, 255),
+        "text_size": _num(q.get("text_size"), 0, 0, .9), "align": q.get("align", "left"),
+        "case": q.get("case", "none"), "shadow": q.get("shadow", "1") != "0",
+        "bg2": _hex(q.get("bg_color2")), "vig": _num(q.get("vignette"), -1, 0, 1), "shade": _num(q.get("shade"), -1, 0, 1),
+        "angle": _num(q.get("angle"), 20, -45, 45), "tile_w": _num(q.get("tile_w"), 0, .15, .8),
+        "cx": _num(q.get("carousel_x"), 0, 0, 1), "logo_scale": _num(q.get("logo_scale"), 1, .3, 2),
+        "carousel": q.get("carousel", "right"),
+    }
 
 
 def _hex(value: str | None) -> tuple[int, int, int] | None:
@@ -75,10 +101,10 @@ def palette_from_images(imgs: list[Image.Image]) -> tuple[int, int, int]:
     return _PALETTE[name]
 
 
-def gradient_bg(w: int, h: int, color: tuple[int, int, int]) -> Image.Image:
-    """Soft light-to-dark diagonal of one colour (flat tint with depth)."""
-    hi = np.array([min(255, v * 1.10 + 6) for v in color], dtype=np.float32)
-    lo = np.array([v * .80 for v in color], dtype=np.float32)
+def gradient_bg(w: int, h: int, color: tuple[int, int, int], color2: tuple[int, int, int] | None = None) -> Image.Image:
+    """Soft light-to-dark diagonal of one colour (flat tint with depth), or colour -> colour2."""
+    hi = np.array([min(255, v * 1.10 + 6) for v in color] if color2 is None else color, dtype=np.float32)
+    lo = np.array([v * .80 for v in color] if color2 is None else color2, dtype=np.float32)
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     t = (xx / w * .5 + yy / h * .5)[..., None]
     arr = hi + (lo - hi) * t
@@ -164,16 +190,19 @@ def tilted_grid(posters: list[Image.Image], w: int, h: int, *, tile_w: int, cols
 
 
 def draw_title(img: Image.Image, title: str, sub: str = "", *, area: tuple[int, int, int, int],
-               anchor: str = "mid", max_lines: int = 3, start: int | None = None) -> Image.Image:
+               anchor: str = "mid", max_lines: int = 3, start: int | None = None, o: dict | None = None) -> Image.Image:
     """White bold title (auto-sized, wrapped) inside `area` = (x, y, w, h); anchor mid|bottom."""
+    o = o or {}
     x0, y0, aw, ah = area
     d = ImageDraw.Draw(img)
     text = title.strip()
-    size = start or int(ah * .46)
+    text = text.upper() if o.get("case") == "upper" else text.title() if o.get("case") == "title" else text
+    size = int(ah * o["text_size"]) if o.get("text_size") else (start or int(ah * .46))
     lines: list[str] = []
-    f = _font(size)
+    fname = o.get("font")
+    f = _font(size, fname)
     while size > 28:
-        f = _font(size)
+        f = _font(size, fname)
         words, lines, cur = text.split(), [], ""
         for wd in words:
             t = (cur + " " + wd).strip()
@@ -191,17 +220,25 @@ def draw_title(img: Image.Image, title: str, sub: str = "", *, area: tuple[int, 
     subh = int(size * .30) if sub else 0
     block = lh * len(lines) + (subh + 14 if sub else 0)
     y = y0 + (ah - block) // 2 if anchor == "mid" else y0 + ah - block
-    # soft drop shadow keeps white text legible on busy art
-    shadow = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    sd = ImageDraw.Draw(shadow)
-    for i, l in enumerate(lines):
-        sd.text((x0 + 3, y + i * lh + 4), l, font=f, fill=(0, 0, 0, 150))
-    img.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(5)))
+    center = o.get("align") == "center"
+    color = tuple(o.get("text_color") or (255, 255, 255))
+
+    def xpos(txt: str, font: ImageFont.FreeTypeFont) -> int:
+        return x0 + int((aw - d.textlength(txt, font=font)) / 2) if center else x0
+
+    if o.get("shadow", True):  # soft drop shadow keeps text legible on busy art
+        shadow = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        sd = ImageDraw.Draw(shadow)
+        for i, l in enumerate(lines):
+            sd.text((xpos(l, f) + 3, y + i * lh + 4), l, font=f, fill=(0, 0, 0, 150))
+        img.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(5)))
     d = ImageDraw.Draw(img)
     for i, l in enumerate(lines):
-        d.text((x0, y + i * lh), l, font=f, fill=(255, 255, 255, 255))
+        d.text((xpos(l, f), y + i * lh), l, font=f, fill=color + (255,))
     if sub:
-        d.text((x0 + 4, y + lh * len(lines) + 10), sub.upper(), font=_font(subh), fill=(255, 255, 255, 215))
+        sf = _font(subh, fname)
+        stxt = sub.upper()
+        d.text((xpos(stxt, sf) + (0 if center else 4), y + lh * len(lines) + 10), stxt, font=sf, fill=color + (215,))
     return img
 
 
@@ -219,21 +256,6 @@ def trim(im: Image.Image) -> Image.Image:
 
 
 # ───────────────────────── renderers ─────────────────────────
-def render_collage(a: dict) -> Image.Image:
-    W, H = a["size"]
-    land = W >= H
-    posters: list[Image.Image] = a["posters"]
-    color = a["color"] or palette_from_images(posters)
-    img = gradient_bg(W, H, color)
-    tw = int(H * .34) if land else int(W * .34)
-    img.alpha_composite(tilted_grid(posters, W, H, tile_w=tw, cols=range(-1, 3) if land else range(-2, 2),
-                                    angle=20, centre=(.77, .5) if land else (.52, .30), seed=a["seed"]))
-    if not land:
-        img = shade(img, "bottom", .92, .5, tuple(int(v * .5) for v in color))
-    img = vignette(img, .35)
-    pad = int(W * .045) if land else int(W * .08)
-    area = (pad, 0, int(W * .40) if land else W - 2 * pad, H) if land else (pad, int(H * .62), W - 2 * pad, int(H * .32))
-    return draw_title(img, a["title"], a["sub"], area=area, anchor="mid" if land else "bottom")
 
 
 def render_fanart(a: dict) -> Image.Image:
@@ -247,28 +269,9 @@ def render_fanart(a: dict) -> Image.Image:
     img = shade(img, "bottom", .72, .5)
     pad = int(W * .045)
     return draw_title(img, a["title"], a["sub"], area=(pad, int(H * .55), int(W * .8), int(H * .38)), anchor="bottom",
-                      max_lines=2, start=int(H * .15))
+                      max_lines=2, start=int(H * .15), o=a["o"])
 
 
-def render_brand(a: dict) -> Image.Image:
-    """Brand tile: tinted background, wordmark left, tilted posters right (streaming-service look)."""
-    W, H = a["size"]
-    color = a["color"] or palette_from_images(a["posters"])
-    img = gradient_bg(W, H, color)
-    img.alpha_composite(tilted_grid(a["posters"], W, H, tile_w=int(H * .36), cols=range(-1, 3), angle=20,
-                                    centre=(.80, .5), seed=a["seed"]))
-    img = shade(img, "left", .55, .55, tuple(int(v * .55) for v in color))
-    img = vignette(img, .4)
-    logo = a["logo"]
-    if logo is not None:
-        logo = trim(logo)
-        logo = whiten(logo) if a["logo_mode"] == "white" else logo.convert("RGBA")
-        mw, mh = int(W * .36), int(H * .30)
-        sc = min(mw / logo.width, mh / logo.height)
-        logo = logo.resize((max(1, int(logo.width * sc)), max(1, int(logo.height * sc))), Image.LANCZOS)
-        img.alpha_composite(logo, (int(W * .06), (H - logo.height) // 2))
-        return img
-    return draw_title(img, a["title"], a["sub"], area=(int(W * .06), 0, int(W * .42), H))
 
 
 def render_country(a: dict) -> Image.Image:
@@ -319,38 +322,73 @@ def render_person(a: dict) -> Image.Image:
     base = vignette(base, .5)
     base = shade(base, "bottom", .5, .35)
     pad = int(W * .05)
-    return draw_title(base, a["title"], a["sub"], area=(pad, 0, int(W * .46), H), anchor="mid")
+    return draw_title(base, a["title"], a["sub"], area=(pad, 0, int(W * .46), H), anchor="mid", o=a["o"])
+
+
+def _background(a: dict, color: tuple[int, int, int]) -> Image.Image:
+    W, H = a["size"]
+    o = a["o"]
+    if a.get("bgimg") is not None:  # an image behind everything: blurred, darkened, tinted with the colour
+        bg = ImageOps.fit(a["bgimg"].convert("RGBA"), (W, H), Image.LANCZOS).filter(ImageFilter.GaussianBlur(10))
+        bg = Image.blend(bg, Image.new("RGBA", (W, H), tuple(int(v * .5) for v in color) + (255,)), .55)
+        return bg
+    return gradient_bg(W, H, color, o["bg2"])
 
 
 def render_carousel(a: dict) -> Image.Image:
-    """The carousel look: a subject's own art on the left (logo, portrait chip, or just its name), a tilted grid of
-    its posters (or 16:9 stills with tile=wide) on the right.  Works for a person, company, network, franchise,
-    keyword or genre; falls back to the plain title when TMDB has no image for it."""
+    """The carousel look: the subject's own art on one side (a logo, a portrait chip, or just text), a tilted grid of
+    posters (or 16:9 stills with tile=wide) on the other.  Every visual choice has a query option, see COVERS.md."""
     W, H = a["size"]
+    o = a["o"]
     land = W >= H
     wide = a.get("tile") == "wide"
     tiles: list[Image.Image] = a["posters"]
     color = a["color"] or palette_from_images(tiles)
-    img = gradient_bg(W, H, color)
-    tw = int(H * (.52 if wide else .34)) if land else int(W * (.56 if wide else .34))
-    img.alpha_composite(tilted_grid(tiles, W, H, tile_w=tw, cols=range(-1, 3) if land else range(-2, 2), angle=20,
-                                    centre=((.83 if wide else .78), .5) if land else (.52, .30), seed=a["seed"],
-                                    ratio=9 / 16 if wide else 1.5))
-    if land:
-        img = shade(img, "left", .5, .5, tuple(int(v * .55) for v in color))
+    img = _background(a, color)
+    place = o["carousel"] if o["carousel"] in ("right", "left", "full") else "right"
+    tw = int((H if land else W) * (o["tile_w"] or ((.52 if wide else .34) if land else (.56 if wide else .34))))
+    cx = o["cx"] or {"right": (.83 if wide else .78), "left": .22, "full": .5}[place]
+    if not land:
+        cx = .52
+    cy = .5 if land else .30
+    cols = ((range(-2, 2) if place == "left" else range(-1, 3)) if (land and place != "full")
+            else range(-3, 4) if land else range(-2, 2))
+    if wide and land and place != "full":  # 16:9 tiles are wider, so one column fewer keeps the text side clear
+        cols = range(-2, 1) if place == "left" else range(-1, 2)
+    img.alpha_composite(tilted_grid(tiles, W, H, tile_w=tw, cols=cols, angle=o["angle"], centre=(cx, cy),
+                                    seed=a["seed"], ratio=9 / 16 if wide else 1.5))
+    dark = tuple(int(v * .55) for v in color)
+    sh = o["shade"] if o["shade"] >= 0 else .5
+    if place == "full":
+        img = shade(img, "bottom", min(.97, sh + .4), .85, dark)
+    elif place == "left" and land:
+        mirrored = shade(img.transpose(Image.FLIP_LEFT_RIGHT), "left", sh, .5, dark)
+        img = mirrored.transpose(Image.FLIP_LEFT_RIGHT)
+    elif land:
+        img = shade(img, "left", sh, .5, dark)
     else:
         img = shade(img, "bottom", .92, .5, tuple(int(v * .5) for v in color))
-    img = vignette(img, .35)
+    img = vignette(img, o["vig"] if o["vig"] >= 0 else .35)
+
     pad = int(W * .05)
-    logo, portrait = a.get("logo"), a.get("portrait")
-    left_w = int(W * .36) if land else W - 2 * pad
+    if place == "left" and land:
+        x_text, left_w = int(W * .58), int(W * .36)
+    elif place == "full":
+        x_text, left_w = pad, W - 2 * pad
+    else:
+        x_text, left_w = pad, (int(W * .36) if land else W - 2 * pad)
     y_text = (0, H)
+    logo, portrait = a.get("logo"), a.get("portrait")
     if logo is not None:
         logo = trim(logo)
         logo = whiten(logo) if a["logo_mode"] == "white" else logo.convert("RGBA")
-        sc = min(left_w / logo.width, (H * .30) / logo.height)
+        sc = min(left_w / logo.width, (H * .30 * o["logo_scale"]) / logo.height)
         logo = logo.resize((max(1, int(logo.width * sc)), max(1, int(logo.height * sc))), Image.LANCZOS)
-        img.alpha_composite(logo, (pad, (H - logo.height) // 2 if land else int(H * .55)))
+        lx = x_text + (left_w - logo.width) // 2 if (o["align"] == "center" or place == "full") else x_text
+        ly = (H - logo.height) // 2 if (land or place == "full") else int(H * .55)
+        img.alpha_composite(logo, (lx, ly))
+        if a["title"] and a.get("title_with_logo"):
+            draw_title(img, a["title"], a["sub"], area=(x_text, ly + logo.height + 20, left_w, int(H * .2)), o=o, max_lines=2)
         return img
     if portrait is not None:
         d = int(H * .26) if land else int(W * .34)
@@ -361,9 +399,16 @@ def render_carousel(a: dict) -> Image.Image:
         ring = Image.new("RGBA", (d + 10, d + 10), (0, 0, 0, 0))
         ImageDraw.Draw(ring).ellipse((0, 0, d + 9, d + 9), fill=(255, 255, 255, 235))
         ring.alpha_composite(chip, (5, 5))
-        img.alpha_composite(ring, (pad, int(H * .16) if land else int(H * .42)))
+        img.alpha_composite(ring, (x_text, int(H * .16) if land else int(H * .42)))
         y_text = (int(H * .16) + d + 12, H - int(H * .16) - d - 12) if land else (int(H * .42) + d + 14, int(H * .5) - d)
-    return draw_title(img, a["title"], a["sub"], area=(pad, y_text[0], left_w, max(80, y_text[1])), anchor="mid", max_lines=3)
+    if place == "full" and land:  # title over the whole grid: bottom band, modest size
+        return draw_title(img, a["title"], a["sub"], area=(x_text, int(H * .60), left_w, int(H * .32)), anchor="bottom",
+                          max_lines=2, start=int(H * .17), o=o)
+    return draw_title(img, a["title"], a["sub"], area=(x_text, y_text[0], left_w, max(80, y_text[1])), anchor="mid",
+                      max_lines=3, o=o)
+
+
+render_collage = render_brand = render_carousel  # one layout engine; style names kept for old URLs
 
 
 _RENDERERS = {"carousel": render_carousel, "person": render_person, "collage": render_collage, "fanart": render_fanart, "brand": render_brand, "country": render_country}
@@ -470,6 +515,16 @@ async def _resolve_items(client, key: str, q: dict, limit: int = 14) -> list[dic
                 if dd:
                     out.append({"poster_path": dd.get("poster_path"), "backdrop_path": dd.get("backdrop_path"),
                                 "title": dd.get("title") or dd.get("name"), "media": mt, "id": dd.get("id")})
+    cat = q.get("catalog", "")
+    if cat and len(out) < limit:  # <manifest url>|<type>|<catalog id>[|<extra, e.g. genre=Action>]
+        parts = cat.split("|")
+        if len(parts) >= 3 and parts[0].startswith(("http://", "https://")):
+            base = re.sub(r"/manifest\.json.*$", "", parts[0]).rstrip("/")
+            extra = f"/{parts[3]}" if len(parts) > 3 and parts[3] else ""
+            d = await _jget(client, f"{base}/catalog/{parts[1]}/{parts[2]}{extra}.json")
+            for m in ((d or {}).get("metas") or [])[:limit]:
+                out.append({"poster_url": m.get("poster"), "backdrop_url": m.get("background") or m.get("poster"),
+                            "title": m.get("name"), "media": m.get("type"), "id": m.get("id")})
     col = q.get("collection", "")
     if col.isdigit() and len(out) < limit:
         d = await _jget(client, f"{_TMDB}/collection/{col}", api_key=key)
@@ -577,10 +632,15 @@ async def _assemble(client, key: str, q: dict) -> dict:
     items = await _resolve_items(client, key, q)
     posters: list[Image.Image] = []
     if style in ("collage", "brand", "carousel"):
-        if q.get("tile") == "wide":  # 16:9 stills / backdrops instead of posters
-            datas = await asyncio.gather(*[_bytes(client, f"{_IMG}/w780{i['backdrop_path']}") for i in items if i.get("backdrop_path")])
-        else:
-            datas = await asyncio.gather(*[_bytes(client, f"{_IMG}/w342{i['poster_path']}") for i in items if i.get("poster_path")])
+        wide_tiles = q.get("tile") == "wide"  # 16:9 stills / backdrops instead of posters
+        urls = []
+        for i in items:
+            u = (i.get("backdrop_url") if wide_tiles else i.get("poster_url")) or (
+                f"{_IMG}/w780{i['backdrop_path']}" if wide_tiles and i.get("backdrop_path")
+                else f"{_IMG}/w342{i['poster_path']}" if not wide_tiles and i.get("poster_path") else None)
+            if u:
+                urls.append(u)
+        datas = await asyncio.gather(*[_bytes(client, u) for u in urls])
         posters = [im for im in (_open(b) for b in datas) if im]
     backdrops: list[Image.Image] = []
     if style in ("fanart", "country") and items:
@@ -597,6 +657,7 @@ async def _assemble(client, key: str, q: dict) -> dict:
             logo = _open(await _bytes(client, q["logo"]))
         elif q.get("brand"):
             logo = await _brand_logo(client, key, q["brand"])
+    bgimg = _open(await _bytes(client, q["bg_img"])) if q.get("bg_img", "").startswith(("http://", "https://")) else None
     portrait = sub_portrait
     if style == "person":
         pid = q.get("person", "")
@@ -618,12 +679,15 @@ async def _assemble(client, key: str, q: dict) -> dict:
             bgimg = _open(await _bytes(client, q["bg"]))
     seed = seed_for_pick(q)
     return {"size": (W, H), "title": q.get("title", ""), "sub": q.get("sub", ""), "posters": posters,
-            "backdrops": backdrops, "portrait": portrait, "tile": q.get("tile", ""), "logo": logo, "logo_mode": q.get("logo_mode", "white"), "flag": flag, "bg": bgimg,
+            "backdrops": backdrops, "portrait": portrait, "tile": q.get("tile", ""), "logo": logo, "o": _opts(q), "bgimg": bgimg,
+            "title_with_logo": q.get("logo_title") == "1", "logo_mode": q.get("logo_mode", "white"), "flag": flag, "bg": bgimg,
             "color": _hex(q.get("color")), "seed": seed}
 
 
 # ───────────────────────── route ─────────────────────────
-_QUERY_KEYS = ("style", "title", "sub", "shape", "items", "discover", "trending", "mdblist", "collection", "person", "name", "subject", "tile", "brand", "logo",
+_QUERY_KEYS = ("style", "title", "sub", "shape", "items", "discover", "trending", "mdblist", "collection", "person", "name", "subject", "tile", "catalog",
+               "font", "text_color", "text_size", "align", "case", "shadow", "bg_color2", "bg_img", "vignette", "shade",
+               "angle", "tile_w", "carousel_x", "logo_scale", "carousel", "logo_title", "brand", "logo",
                "logo_mode", "color", "bg", "country", "seed", "ttl")
 
 
@@ -679,3 +743,35 @@ async def cover(request: Request):
         raise
     finally:
         _INFLIGHT.pop(fkey, None)
+
+
+@router.get("/cover/manifest")
+async def cover_manifest(request: Request):
+    """List a Stremio addon manifest's catalogs with a ready /cover URL for each (the betterer-covers way):
+    /cover/manifest?url=<manifest url>&access_key=..[&style=carousel&shape=landscape&<any style option>]
+    Each cover uses `catalog=<manifest>|<type>|<id>` as its carousel source and the catalog name as the title."""
+    import json as _json
+    from urllib.parse import quote, urlencode
+    import main as _m
+    if not _m._key_ok(request.query_params.get("access_key", "")):
+        raise HTTPException(status_code=403, detail="Unauthorized")
+    murl = request.query_params.get("url", "")
+    if not murl.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="url must be a manifest URL")
+    client = _m._HTTP_CLIENT
+    man = await _jget(client, murl)
+    if not isinstance(man, dict):
+        raise HTTPException(status_code=502, detail="could not read the manifest")
+    passthru = {k: v for k, v in request.query_params.items() if k not in ("url", "title", "catalog", "sub")}
+    passthru.setdefault("style", "carousel")
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+    origin = os.environ.get("PUBLIC_SHARE_ORIGIN", "").rstrip("/") or f"https://{host}"
+    out = []
+    for c in man.get("catalogs", []):
+        if any(e.get("isRequired") for e in c.get("extra", []) if isinstance(e, dict) and e.get("name") != "genre"):
+            continue  # needs an input (search etc.), not a browsable list
+        q = {**passthru, "title": c.get("name") or c.get("id"), "catalog": f"{murl}|{c.get('type')}|{c.get('id')}"}
+        out.append({"id": c.get("id"), "type": c.get("type"), "name": c.get("name"),
+                    "cover": f"{origin}/cover?{urlencode(q, quote_via=quote)}"})
+    return Response(_json.dumps({"manifest": man.get("name"), "count": len(out), "catalogs": out}),
+                    media_type="application/json", headers={"Cache-Control": "no-store"})
