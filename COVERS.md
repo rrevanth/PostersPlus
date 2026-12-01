@@ -9,3 +9,13 @@
 **Layout:** `shape=landscape|poster|square`, `carousel=right|left|full`, `tile=poster|wide` (16:9 stills/backdrops), `tile_w` (fraction of height), `angle` (-45..45), `carousel_x` (0-1).
 **Text:** `title`, `sub`, `font=inter|manrope|montserrat|bebas|barlow|exo|fira|serif|almarai`, `case=upper|title`, `text_color=#hex`, `text_size` (fraction of the text box), `align=left|center`, `shadow=0|1`.
 **Background:** `color=#hex` (default: from the posters' hue), `bg_color2=#hex` (gradient end), `bg_img=<url>` (blurred, tinted), `vignette=0-1`, `shade=0-1`.
+
+**Looks and colour:** `look=betterer` (flat alternating colour, big left title, no shading, larger diagonal posters). With no `color`, the background is the known service colour, else the logo's own colour, else the posters' hue. `logo_mode=auto` (default) keeps a coloured logo that already contrasts and otherwise draws it white on dark or black on light backgrounds; `white` and `color` force one. `lighting=classic|glow|plain`.
+
+**Studio:** `/cover/studio` (behind Authelia): every option as a knob, shape toggle, live preview, copy URL; a Title art tab for the short URLs; a manifest tab that renders a cover per catalog.
+
+**Title art for AIOMetadata patterns** (short URLs, the preset holds the look, the key stays server-side):
+- poster `/p/<preset>/{type}/{id}.jpg?shape={shape}`, landscape `...?shape=landscape`
+- background `...?shape=background[&logo=1]`, logo `/p/<preset>/{type}/{id}.png?shape=logo`
+- episode thumbnail `...?shape=thumbnail&season={season}&episode={episode}` (TMDB still, S/E, episode name, runtime, rating)
+- also `/thumb?tmdb_id|imdb_id&season&episode` and `/backdrop?tmdb_id|imdb_id&type&logo=1` with the access key
