@@ -46,6 +46,10 @@ _PALETTE = {
     "purple": (112, 84, 172), "orange": (198, 108, 52), "green": (66, 140, 88), "slate": (84, 94, 114),
     "pink": (186, 84, 140),
 }
+# Brand colours by TMDB network / company id (used when color= is not given and the subject is a known service).
+SERVICE_COLORS = {"213": "#B20710", "1024": "#1A98FF", "2739": "#0B1A46", "3186": "#0F1B4D", "4330": "#0064FF",
+                  "453": "#1CE783", "2552": "#E8E8EA", "3353": "#0A0A0A", "4166": "#0A0A0A", "1112": "#F47521",
+                  "49": "#3B1A6E", "67": "#B3000F", "318": "#101010", "2087": "#0E3E8F", "1436": "#121212"}
 _HUES = {"crimson": 350, "orange": 25, "gold": 48, "green": 125, "teal": 180, "blue": 215, "purple": 265, "pink": 318}
 
 
@@ -76,7 +80,7 @@ def _opts(q: dict) -> dict:
         "bg2": _hex(q.get("bg_color2")), "vig": _num(q.get("vignette"), -1, 0, 1), "shade": _num(q.get("shade"), -1, 0, 1),
         "angle": _num(q.get("angle"), 20, -45, 45), "tile_w": _num(q.get("tile_w"), 0, .15, .8),
         "cx": _num(q.get("carousel_x"), 0, 0, 1), "logo_scale": _num(q.get("logo_scale"), 1, .3, 2),
-        "carousel": q.get("carousel", "right"),
+        "carousel": q.get("carousel", "right"), "lighting": q.get("lighting", "classic"),
     }
 
 
@@ -99,6 +103,21 @@ def palette_from_images(imgs: list[Image.Image]) -> tuple[int, int, int]:
     deg = h * 360
     name = min(_HUES, key=lambda k: min(abs(_HUES[k] - deg), 360 - abs(_HUES[k] - deg)))
     return _PALETTE[name]
+
+
+def glow(img: Image.Image, color: tuple[int, int, int], where: tuple[float, float] = (.25, .45), radius: float = .75,
+         strength: float = .55) -> Image.Image:
+    """Soft radial light (betterer's 'Glow' lighting) centred at `where`, in a lighter tint of `color`."""
+    w, h = img.size
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    d = np.sqrt(((xx - w * where[0]) / (w * radius)) ** 2 + ((yy - h * where[1]) / (h * radius)) ** 2)
+    a = (np.clip(1 - d, 0, 1) ** 2 * strength * 255).astype(np.uint8)
+    light = tuple(min(255, int(v * 1.35 + 40)) for v in color)
+    layer = Image.new("RGBA", (w, h), light + (0,))
+    layer.putalpha(Image.fromarray(a, "L"))
+    out = img.convert("RGBA")
+    out.alpha_composite(layer)
+    return out
 
 
 def gradient_bg(w: int, h: int, color: tuple[int, int, int], color2: tuple[int, int, int] | None = None) -> Image.Image:
@@ -332,7 +351,12 @@ def _background(a: dict, color: tuple[int, int, int]) -> Image.Image:
         bg = ImageOps.fit(a["bgimg"].convert("RGBA"), (W, H), Image.LANCZOS).filter(ImageFilter.GaussianBlur(10))
         bg = Image.blend(bg, Image.new("RGBA", (W, H), tuple(int(v * .5) for v in color) + (255,)), .55)
         return bg
-    return gradient_bg(W, H, color, o["bg2"])
+    bg = gradient_bg(W, H, color, o["bg2"])
+    if o.get("lighting") == "glow":
+        bg = glow(bg, color)
+    elif o.get("lighting") == "plain":
+        bg = Image.new("RGBA", (W, H), color + (255,))
+    return bg
 
 
 def render_carousel(a: dict) -> Image.Image:
@@ -343,7 +367,7 @@ def render_carousel(a: dict) -> Image.Image:
     land = W >= H
     wide = a.get("tile") == "wide"
     tiles: list[Image.Image] = a["posters"]
-    color = a["color"] or palette_from_images(tiles)
+    color = a["color"] or _hex(SERVICE_COLORS.get(a.get("brand_id", ""))) or palette_from_images(tiles)
     img = _background(a, color)
     place = o["carousel"] if o["carousel"] in ("right", "left", "full") else "right"
     tw = int((H if land else W) * (o["tile_w"] or ((.52 if wide else .34) if land else (.56 if wide else .34))))
@@ -680,14 +704,15 @@ async def _assemble(client, key: str, q: dict) -> dict:
     seed = seed_for_pick(q)
     return {"size": (W, H), "title": q.get("title", ""), "sub": q.get("sub", ""), "posters": posters,
             "backdrops": backdrops, "portrait": portrait, "tile": q.get("tile", ""), "logo": logo, "o": _opts(q), "bgimg": bgimg,
-            "title_with_logo": q.get("logo_title") == "1", "logo_mode": q.get("logo_mode", "white"), "flag": flag, "bg": bgimg,
+            "title_with_logo": q.get("logo_title") == "1",
+            "brand_id": (q.get("subject", "") or q.get("brand", "")).split(":")[-1] if (q.get("subject", "") or q.get("brand", "")).split(":")[0] in ("network", "company") else "", "logo_mode": q.get("logo_mode", "white"), "flag": flag, "bg": bgimg,
             "color": _hex(q.get("color")), "seed": seed}
 
 
 # ───────────────────────── route ─────────────────────────
 _QUERY_KEYS = ("style", "title", "sub", "shape", "items", "discover", "trending", "mdblist", "collection", "person", "name", "subject", "tile", "catalog",
                "font", "text_color", "text_size", "align", "case", "shadow", "bg_color2", "bg_img", "vignette", "shade",
-               "angle", "tile_w", "carousel_x", "logo_scale", "carousel", "logo_title", "brand", "logo",
+               "angle", "tile_w", "carousel_x", "logo_scale", "carousel", "logo_title", "lighting", "brand", "logo",
                "logo_mode", "color", "bg", "country", "seed", "ttl")
 
 

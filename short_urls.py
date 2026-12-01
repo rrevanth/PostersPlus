@@ -20,7 +20,7 @@ router = APIRouter()
 
 _EXT = re.compile(r"\.(jpg|jpeg|png|webp)$", re.I)
 _TYPES = {"movie": "movie", "movies": "movie", "series": "series", "tv": "series", "show": "series", "anime": "anime"}
-_SHAPES = {"poster", "portrait", "landscape", "square"}
+_SHAPES = {"poster", "portrait", "landscape", "square", "thumbnail", "background", "logo"}
 
 
 def _slug(text: str) -> str:
@@ -54,10 +54,31 @@ async def short_poster(request: Request, preset: str, type: str, ident: str):
     if item is None:
         raise HTTPException(status_code=404, detail="unknown preset")
 
-    q = dict(parse_qsl(item.get("params", ""), keep_blank_values=True))
     shape = (request.query_params.get("shape") or "poster").lower()
     if shape not in _SHAPES:
-        raise HTTPException(status_code=400, detail="shape must be poster or landscape")
+        raise HTTPException(status_code=400, detail="shape must be poster, landscape, thumbnail or background")
+    if shape == "logo":  # the title's clear logo, through PostersPlus's own /logo chain (TMDB, then Metahub)
+        imdb = ident if re.fullmatch(r"tt\d{1,10}", ident) else None
+        tmdb = ident.split(":")[-1] if re.fullmatch(r"(tmdb:)?\d{1,10}", ident) else ""
+        return await _m.get_logo(tmdb_id=tmdb, type="tv" if media in ("series", "anime") else "movie", lang="en",
+                                 imdb_id=imdb, access_key=_m._cfg.ACCESS_KEY or "", tmdb_key="")
+    if shape in ("thumbnail", "background"):  # art variants: no preset look, plain TMDB art
+        import art_variants as _av
+        imdb = ident if re.fullmatch(r"tt\d{1,10}", ident) else ""
+        tmdb = ident.split(":")[-1] if re.fullmatch(r"(tmdb:)?\d{1,10}", ident) else ""
+        if not (imdb or tmdb):
+            raise HTTPException(status_code=400, detail="thumbnail/background need an IMDb or TMDB id")
+        _m2, client, key = _av._ctx()
+        if shape == "thumbnail":
+            se = int(request.query_params.get("season", "1") or 1)
+            ep = int(request.query_params.get("episode", "1") or 1)
+            return await _av._cached("thumb", f"{tmdb}|{imdb}|{se}|{ep}", 7 * 86400,
+                                     lambda: _av.build_thumb(client, key, tmdb, imdb, se, ep))
+        media = "tv" if media in ("series", "anime") else "movie"
+        logo = request.query_params.get("logo", "0") == "1"
+        return await _av._cached("backdrop", f"{tmdb}|{imdb}|{media}|{int(logo)}", 7 * 86400,
+                                 lambda: _av.build_backdrop(client, key, tmdb, imdb, media, logo))
+    q = dict(parse_qsl(item.get("params", ""), keep_blank_values=True))
     q["shape"] = "poster" if shape == "portrait" else shape
     q["type"] = media
     if re.fullmatch(r"tt\d{1,10}", ident):

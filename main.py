@@ -8329,6 +8329,8 @@ import collection_covers as _collection_covers
 app.include_router(_collection_covers.router)
 import short_urls as _short_urls
 app.include_router(_short_urls.router)  # /p/<preset>/<type>/<id>.jpg
+import art_variants as _art_variants
+app.include_router(_art_variants.router)  # /thumb, /backdrop
 
 
 class _ClientIpMiddleware:
