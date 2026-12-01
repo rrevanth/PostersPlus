@@ -54,14 +54,24 @@ _HUES = {"crimson": 350, "orange": 25, "gold": 48, "green": 125, "teal": 180, "b
 
 
 # ───────────────────────── small drawing helpers (pure Pillow / numpy) ─────────────────────────
-_FONTS = {"inter": "Inter-Bold.ttf", "manrope": "Manrope-Bold.ttf", "montserrat": "Montserrat-Bold.ttf",
+_FONTS = {"geist": "Geist-Variable.ttf", "oswald": "Oswald-Variable.ttf", "inter": "Inter-Bold.ttf", "manrope": "Manrope-Bold.ttf", "montserrat": "Montserrat-Bold.ttf",
           "bebas": "BebasNeue-Bold.ttf", "barlow": "BarlowCondensed-Bold.ttf", "exo": "Exo2-Bold.ttf",
           "fira": "FiraSans-Bold.ttf", "serif": "NotoSerif-Bold.ttf", "almarai": "Almarai-Bold.ttf"}
 
 
+_WEIGHT = {"geist": "Bold", "oswald": "SemiBold"}
+
+
 def _font(size: int, name: str | None = None) -> ImageFont.FreeTypeFont:
-    path = os.path.join(_FONT_DIR, _FONTS.get((name or "").lower(), "Inter-Bold.ttf"))
-    return ImageFont.truetype(path if os.path.exists(path) else _FONT, max(8, int(size)))
+    key = (name or "").lower()
+    path = os.path.join(_FONT_DIR, _FONTS.get(key, "Inter-Bold.ttf"))
+    f = ImageFont.truetype(path if os.path.exists(path) else _FONT, max(8, int(size)))
+    if key in _WEIGHT:  # variable fonts: pick the named weight
+        try:
+            f.set_variation_by_name(_WEIGHT[key])
+        except Exception:
+            pass
+    return f
 
 
 def _num(v, default: float, lo: float, hi: float) -> float:
@@ -93,7 +103,8 @@ def _opts(q: dict) -> dict:
         "bg2": _hex(q.get("bg_color2")), "vig": _num(q.get("vignette"), -1, 0, 1), "shade": _num(q.get("shade"), -1, 0, 1),
         "angle": _num(q.get("angle"), 20, -45, 45), "tile_w": _num(q.get("tile_w"), 0, .15, .8),
         "cx": _num(q.get("carousel_x"), 0, 0, 1), "logo_scale": _num(q.get("logo_scale"), 1, .3, 2),
-        "carousel": q.get("carousel", "right"), "lighting": q.get("lighting", "classic"),
+        "chip": q.get("chip") == "1", "bg_mode": q.get("bg_mode", ""), "carousel": q.get("carousel", "right"), "lighting": q.get("lighting", "studio"), "palette": q.get("palette", ""),
+        "cascade": q.get("text") == "behind",
     }
 
 
@@ -105,17 +116,18 @@ def _hex(value: str | None) -> tuple[int, int, int] | None:
     return int(v[0:2], 16), int(v[2:4], 16), int(v[4:6], 16)
 
 
-def palette_from_images(imgs: list[Image.Image]) -> tuple[int, int, int]:
-    cols = [im.convert("RGB").resize((1, 1), Image.LANCZOS).getpixel((0, 0)) for im in imgs[:8]]
-    if not cols:
-        return _PALETTE["slate"]
-    r, g, b = (sum(c[i] for c in cols) / len(cols) / 255 for i in range(3))
-    h, s, _ = colorsys.rgb_to_hsv(r, g, b)
-    if s < .12:
-        return _PALETTE["slate"]
-    deg = h * 360
-    name = min(_HUES, key=lambda k: min(abs(_HUES[k] - deg), 360 - abs(_HUES[k] - deg)))
-    return _PALETTE[name]
+# Deep, rich tones (editorial, not muddy mid-tones).  A cover with no colour of its own picks one by its title, so a
+# row of folders reads as a set of distinct colours rather than eight shades of the posters' skin-tone orange.
+RICH = [(27, 42, 74), (15, 76, 92), (19, 93, 71), (107, 30, 46), (74, 37, 80), (138, 59, 18), (46, 62, 102),
+        (92, 26, 26), (28, 70, 110), (88, 52, 120), (12, 98, 92), (120, 84, 18)]
+
+
+def rich_color(key: str) -> tuple[int, int, int]:
+    return RICH[int(hashlib.sha1(key.encode()).hexdigest()[:6], 16) % len(RICH)]
+
+
+def palette_from_images(imgs: list[Image.Image], key: str = "") -> tuple[int, int, int]:
+    return rich_color(key or str(len(imgs)))
 
 
 def glow(img: Image.Image, color: tuple[int, int, int], where: tuple[float, float] = (.25, .45), radius: float = .75,
@@ -221,6 +233,9 @@ def tilted_grid(posters: list[Image.Image], w: int, h: int, *, tile_w: int, cols
     return out
 
 
+_LAST: dict = {"w": 0}  # width in px of the widest line of the last draw_title call
+
+
 def draw_title(img: Image.Image, title: str, sub: str = "", *, area: tuple[int, int, int, int],
                anchor: str = "mid", max_lines: int = 3, start: int | None = None, o: dict | None = None) -> Image.Image:
     """White bold title (auto-sized, wrapped) inside `area` = (x, y, w, h); anchor mid|bottom."""
@@ -229,11 +244,15 @@ def draw_title(img: Image.Image, title: str, sub: str = "", *, area: tuple[int, 
     d = ImageDraw.Draw(img)
     text = title.strip()
     text = text.upper() if o.get("case") == "upper" else text.title() if o.get("case") == "title" else text
-    size = int(img.height * o["text_size"]) if o.get("text_size") else (start or int(ah * .46))
+    # One type scale for every cover: titles never exceed ~12% of the canvas height (poster: of its width), so
+    # "Heist" and "Nickelodeon" read at the same size; longer titles wrap first and only then shrink.
+    cap = int((img.height if img.width >= img.height else img.width) * .155)
+    size = int(img.height * o["text_size"]) if o.get("text_size") else min(start or int(ah * .46), cap)
+    floor = max(24, int(cap * .40))
     lines: list[str] = []
     fname = o.get("font")
     f = _font(size, fname)
-    while size > 28:
+    while True:
         f = _font(size, fname)
         words, lines, cur = text.split(), [], ""
         for wd in words:
@@ -245,12 +264,14 @@ def draw_title(img: Image.Image, title: str, sub: str = "", *, area: tuple[int, 
                 cur = wd
         if cur:
             lines.append(cur)
-        if len(lines) <= max_lines and all(d.textlength(l, font=f) <= aw for l in lines) and len(lines) * size * 1.0 <= ah:
+        fits = len(lines) <= max_lines and all(d.textlength(l, font=f) <= aw for l in lines) and len(lines) * size * 1.02 <= ah
+        if fits or size <= floor:
             break
-        size -= 4
-    lh = int(size * 1.0)
-    subh = int(size * .30) if sub else 0
-    block = lh * len(lines) + (subh + 14 if sub else 0)
+        size -= 3
+    lh = int(size * 1.02)
+    _LAST["w"] = max((d.textlength(l, font=f) for l in lines), default=0)
+    subh = max(int(cap * .25), int(size * .25)) if sub else 0
+    block = lh * len(lines) + (subh + int(size * .18) if sub else 0)
     y = y0 + (ah - block) // 2 if anchor == "mid" else y0 + ah - block
     center = o.get("align") == "center"
     color = tuple(o.get("text_color") or (255, 255, 255))
@@ -270,7 +291,7 @@ def draw_title(img: Image.Image, title: str, sub: str = "", *, area: tuple[int, 
     if sub:
         sf = _font(subh, fname)
         stxt = sub.upper()
-        d.text((xpos(stxt, sf) + (0 if center else 4), y + lh * len(lines) + 10), stxt, font=sf, fill=color + (215,))
+        d.text((xpos(stxt, sf) + (0 if center else 3), y + lh * len(lines) + int(size * .14)), stxt, font=sf, fill=color + (225,))
     return img
 
 
@@ -298,6 +319,13 @@ def ink(logo: Image.Image, bg: tuple[int, int, int], mode: str) -> Image.Image:
         return logo.convert("RGBA")
     if mode == "auto" and logo_color(logo) is not None and abs(_lum(logo_color(logo)) - _lum(bg)) > 70:
         return logo.convert("RGBA")  # a coloured mark that already stands out (Hulu green on black)
+    if mode == "auto":
+        a = np.asarray(logo.convert("RGBA").resize((128, max(1, int(128 * logo.height / max(1, logo.width)))))).astype(np.float32)
+        m = a[..., 3] > 128
+        if m.sum() > 50:
+            lum = (a[..., :3][m] @ np.array([.2126, .7152, .0722], dtype=np.float32)) / 255
+            if lum.std() > .22:  # artwork with light and dark parts inside the shape: flattening it would erase it
+                return logo.convert("RGBA")
     shape = logo.convert("RGBA").getchannel("A")
     out = Image.new("RGBA", logo.size, (20, 20, 22, 255) if _lum(bg) > 175 else (255, 255, 255, 255))
     out.putalpha(shape)
@@ -330,6 +358,15 @@ def render_fanart(a: dict) -> Image.Image:
     img = vignette(img, .38, 2.6)
     img = shade(img, "bottom", .72, .5)
     pad = int(W * .045)
+    if a.get("logo") is not None:  # the franchise's own title logo, lower-left, with a soft shadow
+        lg = trim(a["logo"].convert("RGBA"))
+        sc = min(W * .42 / lg.width, H * .28 / lg.height)
+        lg = lg.resize((max(1, int(lg.width * sc)), max(1, int(lg.height * sc))), Image.LANCZOS)
+        sh = Image.new("RGBA", (lg.width + 40, lg.height + 40), (0, 0, 0, 0))
+        sh.paste((0, 0, 0, 170), (20, 24), lg.getchannel("A"))
+        img.alpha_composite(sh.filter(ImageFilter.GaussianBlur(10)), (pad - 20, H - lg.height - int(H * .08) - 20))
+        img.alpha_composite(lg, (pad, H - lg.height - int(H * .08)))
+        return img
     return draw_title(img, a["title"], a["sub"], area=(pad, int(H * .55), int(W * .8), int(H * .38)), anchor="bottom",
                       max_lines=2, start=int(H * .15), o=a["o"])
 
@@ -337,54 +374,95 @@ def render_fanart(a: dict) -> Image.Image:
 
 
 def render_country(a: dict) -> Image.Image:
-    """Country: flag as the backdrop (blurred, darkened, vignetted) with a crisp flag chip and the name."""
+    """Country: the flag itself as the background (crisp, slightly muted, with a cloth-like light falloff and a dark
+    lower band), the name lower-left.  A backdrop is used only when asked for with bg_mode=backdrop."""
     W, H = a["size"]
     flag = a["flag"]
     if flag is None:
         return render_collage(a)
-    if a["backdrops"]:
+    if a["o"].get("bg_mode") == "backdrop" and a["backdrops"]:
         bg = ImageOps.fit(a["backdrops"][0].convert("RGBA"), (W, H), Image.LANCZOS, centering=(.5, .4))
     else:
-        bg = ImageOps.fit(flag.convert("RGBA"), (W, H), Image.LANCZOS)
-        bg = bg.filter(ImageFilter.GaussianBlur(28))
-        bg = Image.blend(bg, Image.new("RGBA", (W, H), (10, 10, 14, 255)), .45)
-    if a["bg"] is not None:  # optional landmark art from a pack, layered under the vignette
-        art = ImageOps.fit(a["bg"].convert("RGBA"), (W, H), Image.LANCZOS)
-        bg = Image.blend(bg, art, .85)
-    bg = vignette(bg, .7)
-    bg = shade(bg, "bottom", .8, .55)
-    chip_w = int(W * .20)
-    chip = flag.convert("RGBA")
-    chip = ImageOps.fit(chip, (chip_w, int(chip_w * 2 / 3)), Image.LANCZOS)
-    m = Image.new("L", chip.size, 0)
-    ImageDraw.Draw(m).rounded_rectangle((0, 0, chip.width - 1, chip.height - 1), int(chip_w * .08), fill=255)
-    chip.putalpha(m)
+        f = flag.convert("RGB")
+        bg = ImageOps.fit(f, (W, H), Image.LANCZOS)
+        hsv = np.asarray(bg.convert("HSV")).astype(np.float32)
+        hsv[..., 1] *= .82
+        hsv[..., 2] *= .80
+        bg = Image.fromarray(hsv.clip(0, 255).astype(np.uint8), "HSV").convert("RGBA")
+        bg = glow(bg, (200, 200, 200), (.3, .3), .9, .18)
+    bg = vignette(bg, .55, 2.2)
+    bg = shade(bg, "bottom", .82, .55)
     pad = int(W * .045)
-    bg.alpha_composite(chip, (pad, int(H * .10)))
     return draw_title(bg, a["title"], a["sub"], area=(pad, int(H * .55), int(W * .8), int(H * .38)), anchor="bottom",
-                      max_lines=2, start=int(H * .15))
+                      max_lines=2, start=int(H * .15), o=a["o"])
 
 
 def render_person(a: dict) -> Image.Image:
-    """Portrait on the right fading into a charcoal-to-tint gradient, name left (directors / actors)."""
+    """Black-and-white portrait card (directors / actors): the portrait large on one side, melting into charcoal,
+    the name in clean light type on the clear side.  `side=right` puts the portrait on the right."""
     W, H = a["size"]
     p = a["portrait"]
     if p is None:
         return render_collage(a)
-    color = a["color"] or palette_from_images([p])
-    base = gradient_bg(W, H, tuple(int(v * .32) + 14 for v in color))
-    ph = int(H * 1.12)
+    o = a["o"]
+    right = a.get("side") == "right"
+    base = Image.new("RGBA", (W, H), (22, 22, 24, 255))
+    base = glow(base, (40, 40, 44), (.72 if not right else .28, .45), .9, .5)
+    ph = int(H * 1.05)
     pw = int(p.width * ph / p.height)
-    pim = p.convert("RGBA").resize((pw, ph), Image.LANCZOS)
-    fade = np.ones((ph, pw), dtype=np.float32)
-    ramp = np.clip(np.linspace(0, 1, pw, dtype=np.float32) / .45, 0, 1)
-    fade *= ramp[None, :]
-    pim.putalpha(Image.fromarray((fade * 255).astype(np.uint8), "L"))
-    base.alpha_composite(pim, (W - pw, H - ph + int(H * .06)))
-    base = vignette(base, .5)
-    base = shade(base, "bottom", .5, .35)
+    pim = ImageOps.grayscale(p.convert("RGB"))
+    pim = ImageOps.autocontrast(pim, cutoff=1).convert("RGBA")
+    pim = pim.resize((pw, ph), Image.LANCZOS)
+    xs = np.linspace(0, 1, pw, dtype=np.float32)
+    ramp = np.clip((1 - xs) / .35, 0, 1) if not right else np.clip(xs / .35, 0, 1)
+    ys = np.linspace(0, 1, ph, dtype=np.float32)
+    vramp = np.clip((1 - ys) / .18, 0, 1)
+    alpha = (np.minimum(ramp[None, :], vramp[:, None]) * 255).astype(np.uint8)
+    pim.putalpha(Image.fromarray(alpha, "L"))
+    px = int(W * .02) if not right else W - pw - int(W * .02)
+    base.alpha_composite(pim, (px, H - ph))
+    base = vignette(base, .45, 2.4)
     pad = int(W * .05)
-    return draw_title(base, a["title"], a["sub"], area=(pad, 0, int(W * .46), H), anchor="mid", o=a["o"])
+    tx = px + pw - int(pw * .12) if not right else pad
+    tw = (W - tx - pad) if not right else (px - pad + int(pw * .1))
+    oo = {**o, "text_color": o.get("text_color") if o.get("text_color") != (255, 255, 255) else (232, 232, 234)}
+    return draw_title(base, a["title"], a["sub"], area=(max(tx, int(W * .42)) if not right else tx, 0,
+                                                       min(tw, int(W * .53)), H), anchor="mid", max_lines=3, o=oo)
+
+
+# Curated duotones: (deep base, lighter accent).  Every carousel cover with no brand colour gets one of these, so the
+# whole app reads as one family: a dark ground, a soft lit corner in a sister hue, a second faint glow, fine grain.
+PALETTES = {
+    "midnight": ((14, 22, 48), (45, 76, 143)), "ocean": ((6, 43, 51), (27, 127, 140)), "forest": ((11, 42, 32), (46, 125, 91)),
+    "wine": ((42, 10, 20), (140, 36, 64)), "plum": ((30, 15, 46), (107, 63, 160)), "ember": ((43, 18, 6), (181, 82, 28)),
+    "dusk": ((34, 20, 51), (192, 73, 122)), "slate": ((18, 22, 29), (74, 90, 114)), "gold": ((36, 26, 6), (168, 128, 31)),
+    "crimson": ((38, 7, 7), (163, 36, 43)), "teal": ((4, 34, 31), (22, 137, 122)), "indigo": ((18, 15, 51), (75, 63, 192)),
+}
+PALETTE_ORDER = list(PALETTES)
+
+
+def _duo_from(color: tuple[int, int, int]) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+    """A duotone for an arbitrary colour: the colour lifted as the accent, a deep version as the base."""
+    h, l, s_ = colorsys.rgb_to_hls(*(v / 255 for v in color))
+    base = colorsys.hls_to_rgb(h, .09, min(1, s_ * .9 + .1))
+    acc = colorsys.hls_to_rgb(h, .42, min(1, s_ + .1))
+    return tuple(int(v * 255) for v in base), tuple(int(v * 255) for v in acc)
+
+
+def studio_bg(w: int, h: int, base: tuple[int, int, int], acc: tuple[int, int, int], seed: int = 0) -> Image.Image:
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    b = np.array(base, np.float32); a = np.array(acc, np.float32)
+    # main light from the upper left, a faint sister glow lower right (hue-shifted accent)
+    d1 = np.sqrt(((xx - w * .18) / (w * .95)) ** 2 + ((yy - h * .22) / (h * 1.15)) ** 2)
+    t1 = np.clip(1 - d1, 0, 1) ** 1.6
+    hh, ll, ss = colorsys.rgb_to_hls(*(v / 255 for v in acc))
+    a2 = np.array([v * 255 for v in colorsys.hls_to_rgb((hh + .08) % 1, ll * .8, ss)], np.float32)
+    d2 = np.sqrt(((xx - w * .92) / (w * .6)) ** 2 + ((yy - h * .95) / (h * .7)) ** 2)
+    t2 = np.clip(1 - d2, 0, 1) ** 2 * .45
+    arr = b + (a - b) * t1[..., None] + (a2 - b) * t2[..., None] * (1 - t1[..., None])
+    rng = np.random.default_rng(seed)
+    arr += rng.normal(0, 3.2, (h, w, 1)).astype(np.float32)  # film grain
+    return Image.fromarray(arr.clip(0, 255).astype(np.uint8), "RGB").convert("RGBA")
 
 
 def _background(a: dict, color: tuple[int, int, int]) -> Image.Image:
@@ -394,9 +472,15 @@ def _background(a: dict, color: tuple[int, int, int]) -> Image.Image:
         bg = ImageOps.fit(a["bgimg"].convert("RGBA"), (W, H), Image.LANCZOS).filter(ImageFilter.GaussianBlur(10))
         bg = Image.blend(bg, Image.new("RGBA", (W, H), tuple(int(v * .5) for v in color) + (255,)), .55)
         return bg
+    if o.get("lighting") == "studio":
+        pal = PALETTES.get(o.get("palette", ""))
+        base, acc = pal if pal else _duo_from(color)
+        if o["bg2"]:
+            base = o["bg2"]
+        return studio_bg(W, H, base, acc, a.get("seed", 0))
     bg = gradient_bg(W, H, color, o["bg2"])
     if o.get("lighting") == "glow":
-        bg = glow(bg, color)
+        bg = glow(bg, color, (.22, .42), .8, .38)
     elif o.get("lighting") == "plain":
         bg = Image.new("RGBA", (W, H), color + (255,))
     return bg
@@ -414,7 +498,8 @@ def render_carousel(a: dict) -> Image.Image:
     if lc is not None and _lum(lc) > 200:
         lc = None
     color = (a["color"] or _hex(SERVICE_COLORS.get(a.get("brand_id", ""))) or
-             (tuple(int(v * .82) for v in lc) if lc else None) or palette_from_images(tiles))
+             (tuple(int(v * .82) for v in lc) if lc else None) or
+             (PALETTES[o["palette"]][1] if o.get("palette") in PALETTES else None) or rich_color(a["title"]))
     img = _background(a, color)
     place = o["carousel"] if o["carousel"] in ("right", "left", "full") else "right"
     tw = int((H if land else W) * (o["tile_w"] or ((.52 if wide else .34) if land else (.56 if wide else .34))))
@@ -426,6 +511,19 @@ def render_carousel(a: dict) -> Image.Image:
             else range(-3, 4) if land else range(-2, 2))
     if wide and land and place != "full":  # 16:9 tiles are wider, so one column fewer keeps the text side clear
         cols = range(-2, 1) if place == "left" else range(-1, 2)
+    if o.get("cascade") and land and a.get("logo") is None:
+        # The title set very large on the ground layer; the poster grid then lands on top of its right part, so the
+        # type reads as part of the picture.  Shadow off: the posters' own shadows give the depth.
+        big = dict(o, text_size=o["text_size"] or .30, shadow=False)
+        img = draw_title(img, a["title"], a["sub"], area=(int(W * .05), 0, int(W * .78), H), anchor="mid", max_lines=2, o=big)
+        # Posters start 12% inside the title's right end: the type goes behind them, the last letter stays readable.
+        text_right = int(W * .05) + _LAST["w"]
+        gw = tw * 1.075
+        cx_px = text_right - gw * .12 + gw * 1.5
+        cx_cascade = min(.92, max(.55, cx_px / W))
+        img.alpha_composite(tilted_grid(tiles, W, H, tile_w=tw, cols=range(-1, 2), angle=o["angle"], centre=(cx_cascade, cy),
+                                        seed=a["seed"], ratio=9 / 16 if wide else 1.5))
+        return vignette(img, o["vig"] if o["vig"] >= 0 else .3)
     img.alpha_composite(tilted_grid(tiles, W, H, tile_w=tw, cols=cols, angle=o["angle"], centre=(cx, cy),
                                     seed=a["seed"], ratio=9 / 16 if wide else 1.5))
     dark = tuple(int(v * .55) for v in color)
@@ -447,9 +545,9 @@ def render_carousel(a: dict) -> Image.Image:
     elif place == "full":
         x_text, left_w = pad, W - 2 * pad
     else:
-        x_text, left_w = pad, (int(W * .36) if land else W - 2 * pad)
+        x_text, left_w = pad, (int(W * .33) if land else W - 2 * pad)
     y_text = (0, H)
-    logo, portrait = a.get("logo"), a.get("portrait")
+    logo, portrait = a.get("logo"), (a.get("portrait") if o.get("chip") else None)
     if logo is not None:
         logo = trim(logo)
         logo = whiten(logo) if a["logo_mode"] == "white" else ink(logo, color, a["logo_mode"])
@@ -535,7 +633,19 @@ def _expand_dates(value: str) -> str:
     return re.sub(r"__tmdb_date__:([a-z0-9_]+):(?:from|to)", one, value)
 
 
-async def _resolve_items(client, key: str, q: dict, limit: int = 14) -> list[dict]:
+def _clean_art(url: str | None) -> str | None:
+    """Catalog art without overlays: AIOMetadata's proxy URLs carry the original image in `fallback=`."""
+    if not url:
+        return None
+    if "/poster-cache/proxy/" in url and "fallback=" in url:
+        from urllib.parse import parse_qs, urlsplit
+        fb = parse_qs(urlsplit(url).query).get("fallback")
+        if fb and fb[0].startswith(("http://", "https://")):
+            return fb[0]
+    return url
+
+
+async def _resolve_items(client, key: str, q: dict, limit: int = 28) -> list[dict]:
     """Items as {poster_path, backdrop_path, title, media} from items= / discover= / trending= / mdblist=."""
     out: list[dict] = []
     raw = q.get("items", "")
@@ -594,7 +704,7 @@ async def _resolve_items(client, key: str, q: dict, limit: int = 14) -> list[dic
             extra = f"/{parts[3]}" if len(parts) > 3 and parts[3] else ""
             d = await _jget(client, f"{base}/catalog/{parts[1]}/{parts[2]}{extra}.json")
             for m in ((d or {}).get("metas") or [])[:limit]:
-                out.append({"poster_url": m.get("poster"), "backdrop_url": m.get("background") or m.get("poster"),
+                out.append({"poster_url": _clean_art(m.get("poster")), "backdrop_url": _clean_art(m.get("background")),
                             "title": m.get("name"), "media": m.get("type"), "id": m.get("id")})
     col = q.get("collection", "")
     if col.isdigit() and len(out) < limit:
@@ -659,6 +769,22 @@ def seed_for_pick(q: dict) -> int:
     return int(hashlib.sha1(f"{base}|{q.get('title', '')}".encode()).hexdigest()[:6], 16)
 
 
+async def _title_logo(client, key: str, name: str, prefer: str = "tv") -> Image.Image | None:
+    """Clear title logo for a franchise name (Bleach, Star Wars): the best-matching TV show or film's TMDB logo."""
+    order = ("tv", "movie") if prefer == "tv" else ("movie", "tv")
+    for mt in order:
+        r = await _jget(client, f"{_TMDB}/search/{mt}", api_key=key, query=name)
+        for hit in ((r or {}).get("results") or [])[:2]:
+            d = await _jget(client, f"{_TMDB}/{mt}/{hit['id']}/images", api_key=key, include_image_language="en,null")
+            logos = sorted((d or {}).get("logos", []), key=lambda l: (-(l.get("iso_639_1") == "en"), -(l.get("file_type") == ".png"),
+                                                                     -(l.get("vote_average") or 0)))
+            for lg in logos[:2]:
+                im = _open(await _bytes(client, f"{_IMG}/w500{lg['file_path']}"))
+                if im:
+                    return im
+    return None
+
+
 async def _subject(client, key: str, q: dict) -> tuple[dict, Image.Image | None, Image.Image | None]:
     """subject=person:<id|name> | company:<id|name> | network:<id|name> | collection:<id> | keyword:<id|name> |
     genre:<movie|tv>:<id>  ->  (item query additions, logo, portrait)."""
@@ -707,19 +833,34 @@ async def _assemble(client, key: str, q: dict) -> dict:
         wide_tiles = q.get("tile") == "wide"  # 16:9 stills / backdrops instead of posters
         urls = []
         for i in items:
-            u = (i.get("backdrop_url") if wide_tiles else i.get("poster_url")) or (
+            u = (i.get("backdrop_url") or i.get("poster_url") if wide_tiles else i.get("poster_url")) or (
                 f"{_IMG}/w780{i['backdrop_path']}" if wide_tiles and i.get("backdrop_path")
                 else f"{_IMG}/w342{i['poster_path']}" if not wide_tiles and i.get("poster_path") else None)
             if u:
                 urls.append(u)
         datas = await asyncio.gather(*[_bytes(client, u) for u in urls])
-        posters = [im for im in (_open(b) for b in datas) if im]
+        posters, seen_px = [], set()
+        for im in (_open(b) for b in datas):
+            if im is None:
+                continue
+            sig = hashlib.md5(im.convert("L").resize((8, 12)).tobytes()).hexdigest()  # same artwork twice in a list
+            if sig in seen_px:
+                continue
+            seen_px.add(sig)
+            posters.append(im)
+            if len(posters) >= 16:
+                break
     backdrops: list[Image.Image] = []
     if style in ("fanart", "country") and items:
         pool = items[:8]
         random.Random(seed_for_pick(q)).shuffle(pool)
         for it in pool[:4]:
-            bd = await _textless_backdrop(client, key, it)
+            if it.get("backdrop_url"):
+                bd = _open(await _bytes(client, it["backdrop_url"]))
+            elif isinstance(it.get("id"), int):
+                bd = await _textless_backdrop(client, key, it)
+            else:
+                bd = None
             if bd:
                 backdrops.append(bd)
                 break
@@ -730,6 +871,8 @@ async def _assemble(client, key: str, q: dict) -> dict:
         elif q.get("brand"):
             logo = await _brand_logo(client, key, q["brand"])
     bgimg = _open(await _bytes(client, q["bg_img"])) if q.get("bg_img", "").startswith(("http://", "https://")) else None
+    if style == "fanart" and q.get("title_logo") and logo is None:
+        logo = await _title_logo(client, key, q.get("logo_query") or q.get("title", ""), q.get("title_logo"))
     portrait = sub_portrait
     if style == "person":
         pid = q.get("person", "")
@@ -752,7 +895,7 @@ async def _assemble(client, key: str, q: dict) -> dict:
     seed = seed_for_pick(q)
     return {"size": (W, H), "title": q.get("title", ""), "sub": q.get("sub", ""), "posters": posters,
             "backdrops": backdrops, "portrait": portrait, "tile": q.get("tile", ""), "logo": logo, "o": _opts(q), "bgimg": bgimg,
-            "title_with_logo": q.get("logo_title") == "1",
+            "title_with_logo": q.get("logo_title") == "1", "side": q.get("side", ""),
             "brand_id": (q.get("subject", "") or q.get("brand", "")).split(":")[-1] if (q.get("subject", "") or q.get("brand", "")).split(":")[0] in ("network", "company") else "", "logo_mode": q.get("logo_mode", "auto"), "flag": flag, "bg": bgimg,
             "color": _hex(q.get("color")), "seed": seed}
 
@@ -760,7 +903,7 @@ async def _assemble(client, key: str, q: dict) -> dict:
 # ───────────────────────── route ─────────────────────────
 _QUERY_KEYS = ("style", "title", "sub", "shape", "items", "discover", "trending", "mdblist", "collection", "person", "name", "subject", "tile", "catalog",
                "font", "text_color", "text_size", "align", "case", "shadow", "bg_color2", "bg_img", "vignette", "shade",
-               "angle", "tile_w", "carousel_x", "logo_scale", "carousel", "logo_title", "lighting", "look", "brand", "logo",
+               "angle", "tile_w", "carousel_x", "logo_scale", "carousel", "logo_title", "lighting", "look", "chip", "side", "bg_mode", "title_logo", "logo_query", "palette", "text", "brand", "logo",
                "logo_mode", "color", "bg", "country", "seed", "ttl")
 
 
