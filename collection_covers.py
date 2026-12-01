@@ -48,7 +48,7 @@ _PALETTE = {
 }
 # Brand colours by TMDB network / company id (used when color= is not given and the subject is a known service).
 SERVICE_COLORS = {"213": "#B20710", "1024": "#1A98FF", "2739": "#0B1A46", "3186": "#0F1B4D", "4330": "#0064FF",
-                  "453": "#1CE783", "2552": "#E8E8EA", "3353": "#0A0A0A", "4166": "#0A0A0A", "1112": "#F47521",
+                  "453": "#0B0F0E", "2552": "#E8E8EA", "3353": "#0A0A0A", "4166": "#0A0A0A", "1112": "#F47521",
                   "49": "#3B1A6E", "67": "#B3000F", "318": "#101010", "2087": "#0E3E8F", "1436": "#121212"}
 _HUES = {"crimson": 350, "orange": 25, "gold": 48, "green": 125, "teal": 180, "blue": 215, "purple": 265, "pink": 318}
 
@@ -274,6 +274,36 @@ def draw_title(img: Image.Image, title: str, sub: str = "", *, area: tuple[int, 
     return img
 
 
+def logo_color(logo: Image.Image) -> tuple[int, int, int] | None:
+    """The logo's own brand colour (mean of its saturated opaque pixels), or None for white/black/grey marks."""
+    im = logo.convert("RGBA").resize((96, max(1, int(96 * logo.height / max(1, logo.width)))), Image.LANCZOS)
+    a = np.asarray(im).astype(np.float32) / 255
+    rgb, alpha = a[..., :3], a[..., 3]
+    mx, mn = rgb.max(-1), rgb.min(-1)
+    sat = np.where(mx > 0, (mx - mn) / np.maximum(mx, 1e-6), 0)
+    m = (alpha > .5) & (sat > .35) & (mx > .2)
+    if m.sum() < 30:
+        return None
+    c = (rgb[m].mean(0) * 255).astype(int)
+    return int(c[0]), int(c[1]), int(c[2])
+
+
+def _lum(c: tuple[int, int, int]) -> float:
+    return .2126 * c[0] + .7152 * c[1] + .0722 * c[2]
+
+
+def ink(logo: Image.Image, bg: tuple[int, int, int], mode: str) -> Image.Image:
+    """Logo drawn for its background: white on dark or saturated colour, black on light, or untouched."""
+    if mode == "color":
+        return logo.convert("RGBA")
+    if mode == "auto" and logo_color(logo) is not None and abs(_lum(logo_color(logo)) - _lum(bg)) > 70:
+        return logo.convert("RGBA")  # a coloured mark that already stands out (Hulu green on black)
+    shape = logo.convert("RGBA").getchannel("A")
+    out = Image.new("RGBA", logo.size, (20, 20, 22, 255) if _lum(bg) > 175 else (255, 255, 255, 255))
+    out.putalpha(shape)
+    return out
+
+
 def whiten(logo: Image.Image) -> Image.Image:
     """Solid white version of a logo (uses its alpha as the shape)."""
     logo = logo.convert("RGBA")
@@ -380,7 +410,11 @@ def render_carousel(a: dict) -> Image.Image:
     land = W >= H
     wide = a.get("tile") == "wide"
     tiles: list[Image.Image] = a["posters"]
-    color = a["color"] or _hex(SERVICE_COLORS.get(a.get("brand_id", ""))) or palette_from_images(tiles)
+    lc = logo_color(a["logo"]) if a.get("logo") is not None else None
+    if lc is not None and _lum(lc) > 200:
+        lc = None
+    color = (a["color"] or _hex(SERVICE_COLORS.get(a.get("brand_id", ""))) or
+             (tuple(int(v * .82) for v in lc) if lc else None) or palette_from_images(tiles))
     img = _background(a, color)
     place = o["carousel"] if o["carousel"] in ("right", "left", "full") else "right"
     tw = int((H if land else W) * (o["tile_w"] or ((.52 if wide else .34) if land else (.56 if wide else .34))))
@@ -418,7 +452,7 @@ def render_carousel(a: dict) -> Image.Image:
     logo, portrait = a.get("logo"), a.get("portrait")
     if logo is not None:
         logo = trim(logo)
-        logo = whiten(logo) if a["logo_mode"] == "white" else logo.convert("RGBA")
+        logo = whiten(logo) if a["logo_mode"] == "white" else ink(logo, color, a["logo_mode"])
         sc = min(left_w / logo.width, (H * .30 * o["logo_scale"]) / logo.height)
         logo = logo.resize((max(1, int(logo.width * sc)), max(1, int(logo.height * sc))), Image.LANCZOS)
         lx = x_text + (left_w - logo.width) // 2 if (o["align"] == "center" or place == "full") else x_text
@@ -719,7 +753,7 @@ async def _assemble(client, key: str, q: dict) -> dict:
     return {"size": (W, H), "title": q.get("title", ""), "sub": q.get("sub", ""), "posters": posters,
             "backdrops": backdrops, "portrait": portrait, "tile": q.get("tile", ""), "logo": logo, "o": _opts(q), "bgimg": bgimg,
             "title_with_logo": q.get("logo_title") == "1",
-            "brand_id": (q.get("subject", "") or q.get("brand", "")).split(":")[-1] if (q.get("subject", "") or q.get("brand", "")).split(":")[0] in ("network", "company") else "", "logo_mode": q.get("logo_mode", "white"), "flag": flag, "bg": bgimg,
+            "brand_id": (q.get("subject", "") or q.get("brand", "")).split(":")[-1] if (q.get("subject", "") or q.get("brand", "")).split(":")[0] in ("network", "company") else "", "logo_mode": q.get("logo_mode", "auto"), "flag": flag, "bg": bgimg,
             "color": _hex(q.get("color")), "seed": seed}
 
 
