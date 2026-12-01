@@ -71,6 +71,19 @@ def _num(v, default: float, lo: float, hi: float) -> float:
         return default
 
 
+_BETTERER_ALT = ["#3E6CA8", "#AC943E", "#B0405C", "#3E6CA8", "#248082", "#7054AC"]
+
+
+def _apply_look(q: dict) -> dict:
+    """look=betterer: the betterer-covers 'Diagonal' default (flat alternating colour, big left title, no shading)."""
+    if q.get("look") != "betterer":
+        return q
+    seed = int(hashlib.sha1(q.get("title", "").encode()).hexdigest()[:4], 16)
+    base = {"style": "carousel", "color": _BETTERER_ALT[seed % len(_BETTERER_ALT)], "vignette": "0", "shade": "0",
+            "lighting": "plain", "tile_w": ".40", "carousel_x": ".80", "angle": "20", "shadow": "0", "text_size": ".19"}
+    return {**base, **q}
+
+
 def _opts(q: dict) -> dict:
     """Style options from the query (all optional)."""
     return {
@@ -216,7 +229,7 @@ def draw_title(img: Image.Image, title: str, sub: str = "", *, area: tuple[int, 
     d = ImageDraw.Draw(img)
     text = title.strip()
     text = text.upper() if o.get("case") == "upper" else text.title() if o.get("case") == "title" else text
-    size = int(ah * o["text_size"]) if o.get("text_size") else (start or int(ah * .46))
+    size = int(img.height * o["text_size"]) if o.get("text_size") else (start or int(ah * .46))
     lines: list[str] = []
     fname = o.get("font")
     f = _font(size, fname)
@@ -647,6 +660,7 @@ async def _subject(client, key: str, q: dict) -> tuple[dict, Image.Image | None,
 
 
 async def _assemble(client, key: str, q: dict) -> dict:
+    q = _apply_look(q)
     W, H = _SIZES.get(q.get("shape", "landscape"), _SIZES["landscape"])
     style = q.get("style", "collage")
     sub_logo = sub_portrait = None
@@ -712,7 +726,7 @@ async def _assemble(client, key: str, q: dict) -> dict:
 # ───────────────────────── route ─────────────────────────
 _QUERY_KEYS = ("style", "title", "sub", "shape", "items", "discover", "trending", "mdblist", "collection", "person", "name", "subject", "tile", "catalog",
                "font", "text_color", "text_size", "align", "case", "shadow", "bg_color2", "bg_img", "vignette", "shade",
-               "angle", "tile_w", "carousel_x", "logo_scale", "carousel", "logo_title", "lighting", "brand", "logo",
+               "angle", "tile_w", "carousel_x", "logo_scale", "carousel", "logo_title", "lighting", "look", "brand", "logo",
                "logo_mode", "color", "bg", "country", "seed", "ttl")
 
 
@@ -727,6 +741,7 @@ async def cover(request: Request):
     if q["shape"] and q["shape"] not in _SIZES:
         raise HTTPException(status_code=400, detail=f"shape must be one of {sorted(_SIZES)}")
     q = {k: v for k, v in q.items() if v}
+    q = _apply_look(q)
     q.setdefault("style", "collage")
     if len(q.get("title", "")) > 120:
         raise HTTPException(status_code=400, detail="title too long")

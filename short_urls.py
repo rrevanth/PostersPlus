@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException, Request
 router = APIRouter()
 
 _EXT = re.compile(r"\.(jpg|jpeg|png|webp)$", re.I)
-_TYPES = {"movie": "movie", "movies": "movie", "series": "series", "tv": "series", "show": "series", "anime": "anime"}
+_TYPES = {"movie": "movie", "movies": "movie", "series": "series", "tv": "series", "show": "series", "anime": "series"}
 _SHAPES = {"poster", "portrait", "landscape", "square", "thumbnail", "background", "logo"}
 
 

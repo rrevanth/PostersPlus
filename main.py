@@ -8331,6 +8331,8 @@ import short_urls as _short_urls
 app.include_router(_short_urls.router)  # /p/<preset>/<type>/<id>.jpg
 import art_variants as _art_variants
 app.include_router(_art_variants.router)  # /thumb, /backdrop
+import cover_studio as _cover_studio
+app.include_router(_cover_studio.router)  # /cover/studio (Authelia-gated UI)
 
 
 class _ClientIpMiddleware:
