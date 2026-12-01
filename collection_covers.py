@@ -134,12 +134,12 @@ def rounded_tile(im: Image.Image, w: int, h: int, radius: int) -> Image.Image:
 
 
 def tilted_grid(posters: list[Image.Image], w: int, h: int, *, tile_w: int, cols: range, angle: float,
-                centre: tuple[float, float], seed: int) -> Image.Image:
+                centre: tuple[float, float], seed: int, ratio: float = 1.5) -> Image.Image:
     """Rotated, staggered poster grid with soft shadows that bleeds off the canvas (the 'Diagonal' look)."""
     out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     if not posters:
         return out
-    th = int(tile_w * 1.5)
+    th = int(tile_w * ratio)
     gap = int(tile_w * .075)
     side = int(max(w, h) * 2.3)
     layer = Image.new("RGBA", (side, side), (0, 0, 0, 0))
@@ -322,7 +322,51 @@ def render_person(a: dict) -> Image.Image:
     return draw_title(base, a["title"], a["sub"], area=(pad, 0, int(W * .46), H), anchor="mid")
 
 
-_RENDERERS = {"person": render_person, "collage": render_collage, "fanart": render_fanart, "brand": render_brand, "country": render_country}
+def render_carousel(a: dict) -> Image.Image:
+    """The carousel look: a subject's own art on the left (logo, portrait chip, or just its name), a tilted grid of
+    its posters (or 16:9 stills with tile=wide) on the right.  Works for a person, company, network, franchise,
+    keyword or genre; falls back to the plain title when TMDB has no image for it."""
+    W, H = a["size"]
+    land = W >= H
+    wide = a.get("tile") == "wide"
+    tiles: list[Image.Image] = a["posters"]
+    color = a["color"] or palette_from_images(tiles)
+    img = gradient_bg(W, H, color)
+    tw = int(H * (.52 if wide else .34)) if land else int(W * (.56 if wide else .34))
+    img.alpha_composite(tilted_grid(tiles, W, H, tile_w=tw, cols=range(-1, 3) if land else range(-2, 2), angle=20,
+                                    centre=((.83 if wide else .78), .5) if land else (.52, .30), seed=a["seed"],
+                                    ratio=9 / 16 if wide else 1.5))
+    if land:
+        img = shade(img, "left", .5, .5, tuple(int(v * .55) for v in color))
+    else:
+        img = shade(img, "bottom", .92, .5, tuple(int(v * .5) for v in color))
+    img = vignette(img, .35)
+    pad = int(W * .05)
+    logo, portrait = a.get("logo"), a.get("portrait")
+    left_w = int(W * .36) if land else W - 2 * pad
+    y_text = (0, H)
+    if logo is not None:
+        logo = trim(logo)
+        logo = whiten(logo) if a["logo_mode"] == "white" else logo.convert("RGBA")
+        sc = min(left_w / logo.width, (H * .30) / logo.height)
+        logo = logo.resize((max(1, int(logo.width * sc)), max(1, int(logo.height * sc))), Image.LANCZOS)
+        img.alpha_composite(logo, (pad, (H - logo.height) // 2 if land else int(H * .55)))
+        return img
+    if portrait is not None:
+        d = int(H * .26) if land else int(W * .34)
+        chip = ImageOps.fit(portrait.convert("RGBA"), (d, d), Image.LANCZOS, centering=(.5, .3))
+        m = Image.new("L", (d, d), 0)
+        ImageDraw.Draw(m).ellipse((0, 0, d - 1, d - 1), fill=255)
+        chip.putalpha(m)
+        ring = Image.new("RGBA", (d + 10, d + 10), (0, 0, 0, 0))
+        ImageDraw.Draw(ring).ellipse((0, 0, d + 9, d + 9), fill=(255, 255, 255, 235))
+        ring.alpha_composite(chip, (5, 5))
+        img.alpha_composite(ring, (pad, int(H * .16) if land else int(H * .42)))
+        y_text = (int(H * .16) + d + 12, H - int(H * .16) - d - 12) if land else (int(H * .42) + d + 14, int(H * .5) - d)
+    return draw_title(img, a["title"], a["sub"], area=(pad, y_text[0], left_w, max(80, y_text[1])), anchor="mid", max_lines=3)
+
+
+_RENDERERS = {"carousel": render_carousel, "person": render_person, "collage": render_collage, "fanart": render_fanart, "brand": render_brand, "country": render_country}
 
 
 # ───────────────────────── data fetching (TMDB / MDBList / URLs) ─────────────────────────
@@ -489,13 +533,54 @@ def seed_for_pick(q: dict) -> int:
     return int(hashlib.sha1(f"{base}|{q.get('title', '')}".encode()).hexdigest()[:6], 16)
 
 
+async def _subject(client, key: str, q: dict) -> tuple[dict, Image.Image | None, Image.Image | None]:
+    """subject=person:<id|name> | company:<id|name> | network:<id|name> | collection:<id> | keyword:<id|name> |
+    genre:<movie|tv>:<id>  ->  (item query additions, logo, portrait)."""
+    kind, _, ref = q.get("subject", "").partition(":")
+    extra: dict = {}
+    logo = portrait = None
+    if kind in ("person", "company", "network", "keyword") and ref and not ref.isdigit():
+        ep = {"person": "search/person", "company": "search/company", "network": "search/network", "keyword": "search/keyword"}[kind]
+        r = await _jget(client, f"{_TMDB}/{ep}", api_key=key, query=ref)
+        res = (r or {}).get("results") or []
+        ref = str(res[0]["id"]) if res else ""
+    if not ref:
+        return extra, None, None
+    if kind == "person":
+        extra["discover"] = f"movie:with_people={ref}&sort_by=vote_count.desc"
+        d = await _jget(client, f"{_TMDB}/person/{ref}/images", api_key=key)
+        profs = sorted((d or {}).get("profiles", []), key=lambda p: (-(p.get("vote_average") or 0), -(p.get("height") or 0)))
+        for pr in profs[:3]:
+            portrait = _open(await _bytes(client, f"{_IMG}/h632{pr['file_path']}"))
+            if portrait:
+                break
+    elif kind in ("company", "network"):
+        extra["discover"] = (f"movie:with_companies={ref}" if kind == "company" else f"tv:with_networks={ref}") + "&sort_by=popularity.desc"
+        logo = await _brand_logo(client, key, f"{kind}:{ref}")
+    elif kind == "collection":
+        extra["collection"] = ref
+    elif kind == "keyword":
+        extra["discover"] = f"movie:with_keywords={ref}&sort_by=popularity.desc"
+    elif kind == "genre":
+        mt, _, gid = ref.partition(":") if ":" in ref else ("movie", "", ref)
+        extra["discover"] = f"{mt}:with_genres={gid}&sort_by=popularity.desc&vote_count.gte=200"
+    return extra, logo, portrait
+
+
 async def _assemble(client, key: str, q: dict) -> dict:
     W, H = _SIZES.get(q.get("shape", "landscape"), _SIZES["landscape"])
     style = q.get("style", "collage")
+    sub_logo = sub_portrait = None
+    if q.get("subject"):
+        extra, sub_logo, sub_portrait = await _subject(client, key, q)
+        q = {**extra, **q}  # explicit params win over what the subject implies
     items = await _resolve_items(client, key, q)
     posters: list[Image.Image] = []
-    if style in ("collage", "brand"):
-        datas = await asyncio.gather(*[_bytes(client, f"{_IMG}/w342{i['poster_path']}") for i in items if i.get("poster_path")])
+    if style in ("collage", "brand", "carousel"):
+        if q.get("tile") == "wide":  # 16:9 stills / backdrops instead of posters
+            datas = await asyncio.gather(*[_bytes(client, f"{_IMG}/w780{i['backdrop_path']}") for i in items if i.get("backdrop_path")])
+        else:
+            datas = await asyncio.gather(*[_bytes(client, f"{_IMG}/w342{i['poster_path']}") for i in items if i.get("poster_path")])
         posters = [im for im in (_open(b) for b in datas) if im]
     backdrops: list[Image.Image] = []
     if style in ("fanart", "country") and items:
@@ -506,13 +591,13 @@ async def _assemble(client, key: str, q: dict) -> dict:
             if bd:
                 backdrops.append(bd)
                 break
-    logo = None
-    if style == "brand":
+    logo = sub_logo
+    if style in ("brand", "carousel") and logo is None:
         if q.get("logo"):
             logo = _open(await _bytes(client, q["logo"]))
         elif q.get("brand"):
             logo = await _brand_logo(client, key, q["brand"])
-    portrait = None
+    portrait = sub_portrait
     if style == "person":
         pid = q.get("person", "")
         if not pid.isdigit() and q.get("name"):
@@ -533,12 +618,12 @@ async def _assemble(client, key: str, q: dict) -> dict:
             bgimg = _open(await _bytes(client, q["bg"]))
     seed = seed_for_pick(q)
     return {"size": (W, H), "title": q.get("title", ""), "sub": q.get("sub", ""), "posters": posters,
-            "backdrops": backdrops, "portrait": portrait, "logo": logo, "logo_mode": q.get("logo_mode", "white"), "flag": flag, "bg": bgimg,
+            "backdrops": backdrops, "portrait": portrait, "tile": q.get("tile", ""), "logo": logo, "logo_mode": q.get("logo_mode", "white"), "flag": flag, "bg": bgimg,
             "color": _hex(q.get("color")), "seed": seed}
 
 
 # ───────────────────────── route ─────────────────────────
-_QUERY_KEYS = ("style", "title", "sub", "shape", "items", "discover", "trending", "mdblist", "collection", "person", "name", "brand", "logo",
+_QUERY_KEYS = ("style", "title", "sub", "shape", "items", "discover", "trending", "mdblist", "collection", "person", "name", "subject", "tile", "brand", "logo",
                "logo_mode", "color", "bg", "country", "seed", "ttl")
 
 
