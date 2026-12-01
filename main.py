@@ -8324,6 +8324,10 @@ def _normalise_fallback_canvas(image: Image.Image,
 app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "static")), name="static")
 app.include_router(_admin.router)
 
+# Collection covers (/cover): folder and widget art for collections. Self-contained module.
+import collection_covers as _collection_covers
+app.include_router(_collection_covers.router)
+
 
 class _ClientIpMiddleware:
     """Publishes the client's address (after uvicorn's proxy-header handling)
