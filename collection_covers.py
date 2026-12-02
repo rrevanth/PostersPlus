@@ -85,7 +85,12 @@ _BETTERER_ALT = ["#3E6CA8", "#AC943E", "#B0405C", "#3E6CA8", "#248082", "#7054AC
 
 
 def _apply_look(q: dict) -> dict:
-    """look=betterer: the betterer-covers 'Diagonal' default (flat alternating colour, big left title, no shading)."""
+    """look=betterer: the betterer-covers 'Diagonal' default (flat alternating colour, big left title, no shading).
+    Also: style=fanart with nothing to anchor it (no title logo, no backdrop query) becomes a carousel, because one
+    random backdrop of a genre list (Iron Man for "Sci-Fi") says little about the folder; bg_mode=backdrop keeps it."""
+    if (q.get("style") == "fanart" and not q.get("title_logo") and not q.get("backdrop_query")
+            and q.get("bg_mode") != "backdrop"):
+        q = {**q, "style": "carousel"}
     if q.get("look") != "betterer":
         return q
     seed = int(hashlib.sha1(q.get("title", "").encode()).hexdigest()[:4], 16)
@@ -370,7 +375,7 @@ def render_fanart(a: dict) -> Image.Image:
     pad = int(W * .045)
     if a.get("logo") is not None:  # the franchise's own title logo, lower-left, with a soft shadow
         lg = trim(a["logo"].convert("RGBA"))
-        sc = min(W * .42 / lg.width, H * .28 / lg.height)
+        sc = min(W * .42 / lg.width, H * .28 / lg.height) if W > H else min(W * .78 / lg.width, H * .22 / lg.height)
         lg = lg.resize((max(1, int(lg.width * sc)), max(1, int(lg.height * sc))), Image.LANCZOS)
         sh = Image.new("RGBA", (lg.width + 40, lg.height + 40), (0, 0, 0, 0))
         sh.paste((0, 0, 0, 170), (20, 24), lg.getchannel("A"))
@@ -402,9 +407,10 @@ def render_country(a: dict) -> Image.Image:
         bg = glow(bg, (200, 200, 200), (.3, .3), .9, .18)
     bg = vignette(bg, .55, 2.2)
     bg = shade(bg, "bottom", .82, .55)
-    pad = int(W * .045)
-    return draw_title(bg, a["title"], a["sub"], area=(pad, int(H * .55), int(W * .8), int(H * .38)), anchor="bottom",
-                      max_lines=2, start=int(H * .15), o=a["o"])
+    pad = int(W * .045) if W > H else int(W * .07)
+    o = a["o"] if W > H else {**a["o"], "text_size": a["o"].get("text_size") or (.15 if W == H else .12)}
+    return draw_title(bg, a["title"], a["sub"], area=(pad, int(H * .55), W - 2 * pad if W <= H else int(W * .8), int(H * .38)),
+                      anchor="bottom", max_lines=2, start=int(H * .15), o=o)
 
 
 def render_person(a: dict) -> Image.Image:
@@ -415,6 +421,21 @@ def render_person(a: dict) -> Image.Image:
     if p is None:
         return render_collage(a)
     o = a["o"]
+    if W <= H:  # poster / square: the portrait fills the frame from the top, the name sits in the dark bottom band
+        base = Image.new("RGBA", (W, H), (22, 22, 24, 255))
+        pim = ImageOps.autocontrast(ImageOps.grayscale(p.convert("RGB")), cutoff=1).convert("RGBA")
+        ph = int(H * (.86 if W < H else .92))
+        pim = ImageOps.fit(pim, (W, ph), Image.LANCZOS, centering=(.5, .22))
+        ys = np.linspace(0, 1, ph, dtype=np.float32)
+        alpha = (np.clip((1 - ys) / .30, 0, 1) * 255).astype(np.uint8)
+        pim.putalpha(Image.fromarray(np.tile(alpha[:, None], (1, W)), "L"))
+        base.alpha_composite(pim, (0, 0))
+        base = vignette(base, .40, 2.4)
+        pad = int(W * .07)
+        oo = {**o, "text_color": o.get("text_color") if o.get("text_color") != (255, 255, 255) else (232, 232, 234),
+              "text_size": o.get("text_size") or (.10 if W == H else .085)}
+        return draw_title(base, a["title"], a["sub"], area=(pad, int(H * .64), W - 2 * pad, int(H * .29)), anchor="bottom",
+                          max_lines=2, o=oo)
     right = a.get("side") == "right"
     base = Image.new("RGBA", (W, H), (22, 22, 24, 255))
     base = glow(base, (40, 40, 44), (.72 if not right else .28, .45), .9, .5)
@@ -496,6 +517,68 @@ def _background(a: dict, color: tuple[int, int, int]) -> Image.Image:
     return bg
 
 
+def _band_logo(img: Image.Image, logo: Image.Image, area: tuple[int, int, int, int], center: bool) -> tuple[int, int]:
+    """Fit a logo into `area` (x, y, w, h), vertically centred, with a soft shadow; returns its (top, bottom)."""
+    x0, y0, aw, ah = area
+    sc = min(aw / logo.width, ah / logo.height)
+    logo = logo.resize((max(1, int(logo.width * sc)), max(1, int(logo.height * sc))), Image.LANCZOS)
+    lx = x0 + (aw - logo.width) // 2 if center else x0
+    ly = y0 + (ah - logo.height) // 2
+    sh = Image.new("RGBA", (logo.width + 40, logo.height + 40), (0, 0, 0, 0))
+    sh.paste((0, 0, 0, 150), (20, 24), logo.getchannel("A"))
+    img.alpha_composite(sh.filter(ImageFilter.GaussianBlur(10)), (lx - 20, ly - 20))
+    img.alpha_composite(logo, (lx, ly))
+    return ly, ly + logo.height
+
+
+def _carousel_tall(a: dict, img: Image.Image, color: tuple[int, int, int], tiles: list[Image.Image], wide: bool) -> Image.Image:
+    """Carousel for poster (2:3) and square covers.  The side-by-side landscape layout squeezes the title into a
+    third of a narrow frame, so here the tilted grid fills the frame and bleeds off every edge, and a scrim in the
+    cover's own dark tone rises from the bottom; the title (or the brand logo) sits in that band, large and left."""
+    W, H = a["size"]
+    o = a["o"]
+    sq = W == H
+    band = .36 if sq else .32  # share of the height reserved for the title band
+    tw = int(W * (o["tile_w"] or ((.50 if sq else .60) if wide else (.27 if sq else .34))))
+    grid_c = (o["cx"] or .5, (1 - band) / 2 + .04)
+    img.alpha_composite(tilted_grid(tiles, W, H, tile_w=tw, cols=range(-4, 5), angle=o["angle"], centre=grid_c,
+                                    seed=a["seed"], ratio=9 / 16 if wide else 1.5))
+    dark = tuple(int(v * .42) for v in color)
+    # Scrim in the cover's dark tone: clear over the top of the grid, rising through the band's upper edge, near
+    # solid under the title, so a thin logo or a long title never fights the posters behind it.
+    ys = np.linspace(0, 1, H, dtype=np.float32)
+    top, solid = 1 - band - .16, 1 - band + .08
+    ramp = np.clip((ys - top) / (solid - top), 0, 1)
+    alpha = ((ramp ** 1.3) * .93 * 255).astype(np.uint8)
+    scrim = Image.new("RGBA", (W, H), dark + (0,))
+    scrim.putalpha(Image.fromarray(np.tile(alpha[:, None], (1, W)), "L"))
+    img = img.convert("RGBA")
+    img.alpha_composite(scrim)
+    img = vignette(img, o["vig"] if o["vig"] >= 0 else .30)
+    pad = int(W * .07)
+    bx, by, bw, bh = pad, int(H * (1 - band)), W - 2 * pad, int(H * band) - int(H * .07)
+    center = o.get("align") == "center"
+    logo = a.get("logo")
+    if logo is not None:
+        logo = trim(logo)
+        logo = whiten(logo) if a["logo_mode"] == "white" else ink(logo, dark, a["logo_mode"])
+        with_title = bool(a["title"] and a.get("title_with_logo"))
+        lh = int(bh * (.62 if with_title else .90) * min(1.1, o["logo_scale"]))
+        top, bottom = _band_logo(img, logo, (bx, by + (bh - lh) // 2 - (int(bh * .14) if with_title else 0),
+                                             int(bw * .86), lh), center)
+        if with_title:
+            draw_title(img, a["title"], a["sub"], area=(bx, bottom + int(H * .015), bw, by + bh - bottom), o=o, max_lines=1)
+        return img
+    words = (a.get("title") or "").split()
+    short = bool(words) and len("".join(words)) <= 12 and len(words) <= 3
+    big = o.get("cascade") or short
+    # text_size from a landscape recipe (fraction of the height) is far too big for a tall frame: use the band's scale
+    oo = dict(o, text_size=(.19 if sq else .165) if big else (.12 if sq else .10))
+    if o.get("cascade"):
+        oo["shadow"] = False
+    return draw_title(img, a["title"], a["sub"], area=(bx, by, bw, bh), anchor="bottom", max_lines=2, o=oo)
+
+
 def render_carousel(a: dict) -> Image.Image:
     """The carousel look: the subject's own art on one side (a logo, a portrait chip, or just text), a tilted grid of
     posters (or 16:9 stills with tile=wide) on the other.  Every visual choice has a query option, see COVERS.md."""
@@ -511,6 +594,8 @@ def render_carousel(a: dict) -> Image.Image:
              (tuple(int(v * .82) for v in lc) if lc else None) or
              (PALETTES[o["palette"]][1] if o.get("palette") in PALETTES else None) or rich_color(a["title"]))
     img = _background(a, color)
+    if W <= H:  # poster and square: posters fill the top, title (or logo) in a scrimmed band at the bottom
+        return _carousel_tall(a, img, color, tiles, wide)
     place = o["carousel"] if o["carousel"] in ("right", "left", "full") else "right"
     tw = int((H if land else W) * (o["tile_w"] or ((.52 if wide else .34) if land else (.56 if wide else .34))))
     cx = o["cx"] or {"right": (.83 if wide else .78), "left": .22, "full": .5}[place]
