@@ -59,7 +59,8 @@ _FONTS = {"geist": "Geist-Variable.ttf", "oswald": "Oswald-Variable.ttf", "inter
           "fira": "FiraSans-Bold.ttf", "serif": "NotoSerif-Bold.ttf", "almarai": "Almarai-Bold.ttf"}
 
 
-_WEIGHT = {"geist": "Bold", "oswald": "SemiBold"}
+_FONTS["oswaldb"] = "Oswald-Variable.ttf"
+_WEIGHT = {"geist": "Bold", "oswald": "SemiBold", "oswaldb": "Bold"}
 
 
 def _font(size: int, name: str | None = None) -> ImageFont.FreeTypeFont:
@@ -109,7 +110,7 @@ def _opts(q: dict) -> dict:
         "angle": _num(q.get("angle"), 20, -45, 45), "tile_w": _num(q.get("tile_w"), 0, .15, .8),
         "cx": _num(q.get("carousel_x"), 0, 0, 1), "logo_scale": _num(q.get("logo_scale"), 1, .3, 2),
         "chip": q.get("chip") == "1", "bg_mode": q.get("bg_mode", ""), "carousel": q.get("carousel", "right"), "lighting": q.get("lighting", "studio"), "palette": q.get("palette", ""),
-        "cascade": q.get("text") == "behind", "cascade_auto": q.get("text", "auto") == "auto",
+        "layout": q.get("layout", "clean"), "country_look": q.get("country_look", ""), "cascade": q.get("text") == "behind", "cascade_auto": q.get("text", "auto") == "auto",
     }
 
 
@@ -379,13 +380,102 @@ def render_fanart(a: dict) -> Image.Image:
         lg = lg.resize((max(1, int(lg.width * sc)), max(1, int(lg.height * sc))), Image.LANCZOS)
         sh = Image.new("RGBA", (lg.width + 40, lg.height + 40), (0, 0, 0, 0))
         sh.paste((0, 0, 0, 170), (20, 24), lg.getchannel("A"))
-        img.alpha_composite(sh.filter(ImageFilter.GaussianBlur(10)), (pad - 20, H - lg.height - int(H * .08) - 20))
-        img.alpha_composite(lg, (pad, H - lg.height - int(H * .08)))
+        lx = pad if W > H else (W - lg.width) // 2  # poster / square: centred
+        img.alpha_composite(sh.filter(ImageFilter.GaussianBlur(10)), (lx - 20, H - lg.height - int(H * .08) - 20))
+        img.alpha_composite(lg, (lx, H - lg.height - int(H * .08)))
         return img
+    if W <= H:
+        oo = {**a["o"], "align": "center", "font": a["o"].get("font") if a["o"].get("font") not in ("", "oswald") else "oswaldb",
+              "text_size": a["o"].get("text_size") or (.15 if W == H else .12)}
+        return draw_title(img, a["title"], a["sub"], area=(int(W * .07), int(H * .55), int(W * .86), int(H * .38)),
+                          anchor="bottom", max_lines=2, o=oo)
     return draw_title(img, a["title"], a["sub"], area=(pad, int(H * .55), int(W * .8), int(H * .38)), anchor="bottom",
                       max_lines=2, start=int(H * .15), o=a["o"])
 
 
+
+
+def _waved_flag(flag: Image.Image, W: int, H: int, amp: float = .035, waves: float = 1.6) -> Image.Image:
+    """The flag as cloth: rows displaced by a sine across the width, lit and shaded along the folds."""
+    f = np.asarray(ImageOps.fit(flag.convert("RGB"), (W, int(H * (1 + 4 * amp))), Image.LANCZOS)).astype(np.float32)
+    xs = np.arange(W, dtype=np.float32)
+    ph = 2 * np.pi * waves * xs / W
+    off = (np.sin(ph) * amp * H + 2 * amp * H).astype(np.int32)
+    ys = np.arange(H)[:, None] + off[None, :]
+    ys = np.clip(ys, 0, f.shape[0] - 1)
+    out = f[ys, xs[None, :].astype(np.int32)]
+    light = 1 + .22 * np.cos(ph)  # folds facing the light are brighter
+    out = out * light[None, :, None]
+    return Image.fromarray(out.clip(0, 255).astype(np.uint8), "RGB")
+
+
+def _flag_colors(flag: Image.Image) -> list[tuple[int, int, int]]:
+    """The flag's main colours, most saturated first (white/near-black dropped unless nothing else is left)."""
+    sm = flag.convert("RGB").resize((64, 40))
+    q = sm.quantize(colors=5, method=Image.MEDIANCUT).convert("RGB")
+    cnt = sorted(q.getcolors(64 * 40), reverse=True)
+    cols = [c for _, c in cnt]
+    sat = lambda c: colorsys.rgb_to_hls(*(v / 255 for v in c))[2] * (1 - abs(colorsys.rgb_to_hls(*(v / 255 for v in c))[1] - .5) * 2)
+    good = [c for c in cols if sat(c) > .18]
+    return (sorted(good, key=sat, reverse=True) or cols)[:2]
+
+
+def _country_landscape(a: dict, flag: Image.Image) -> Image.Image:
+    """Landscape country cover: the flag waved like cloth and darkened as the ground of the left ~45%, the name in
+    bold Oswald there, a tilted carousel of the country's films on the right (country_look=wash: the flag's
+    colours as a duotone wash behind a full carousel, with a small flag chip by the title)."""
+    W, H = a["size"]
+    o = a["o"]
+    look = o.get("country_look") or "cloth"
+    tiles = a["posters"]
+    tw = int(H * .34)
+    if look == "wash":
+        cols = _flag_colors(flag)
+        c1 = cols[0]; c2 = cols[1] if len(cols) > 1 else cols[0]
+        b1, _ = _duo_from(c1); _, a2 = _duo_from(c2)
+        img = studio_bg(W, H, b1, tuple(int(v * .8) for v in c1), a.get("seed", 0))
+        img = glow(img, a2, (.85, .85), .7, .35)
+        img.alpha_composite(tilted_grid(tiles, W, H, tile_w=tw, cols=range(-1, 3), angle=o["angle"], centre=(.78, .5),
+                                        seed=a["seed"]))
+        img = shade(img, "left", .62, .5, tuple(int(v * .5) for v in b1))
+        img = vignette(img, .32)
+        # flag chip above the title
+        cw = int(W * .11); ch = int(cw * 2 / 3)
+        fl = ImageOps.fit(flag.convert("RGBA"), (cw, ch), Image.LANCZOS)
+        m = Image.new("L", (cw, ch), 0); ImageDraw.Draw(m).rounded_rectangle((0, 0, cw - 1, ch - 1), int(cw * .08), fill=255)
+        fl.putalpha(m)
+        x0 = int(W * .06)
+        d = ImageDraw.Draw(img)
+        f, lines, size = _fit_text(d, a["title"].upper(), "oswaldb", int(W * .36), int(H * .30), 2, cap=int(H * .22))
+        th = size * len(lines)
+        y = (H - (ch + int(H * .05) + th)) // 2
+        img.alpha_composite(fl, (x0, y))
+        _put_text(img, lines, f, size, x0, y + ch + int(H * .05), int(W * .36), (255, 255, 255), shadow=110)
+        return img
+    # cloth: waved flag as the left ground, melting into a dark tone of its main colour under the carousel
+    cols = _flag_colors(flag)
+    deep = tuple(int(v) for v in _duo_from(cols[0])[0])
+    img = Image.new("RGBA", (W, H), deep + (255,))
+    img.alpha_composite(tilted_grid(tiles, W, H, tile_w=tw, cols=range(-1, 3), angle=o["angle"], centre=(.80, .5),
+                                    seed=a["seed"]))
+    fw = int(W * .58)
+    cloth = _waved_flag(flag, fw, H)
+    hsv = np.asarray(cloth.convert("HSV")).astype(np.float32)
+    bright = float(np.asarray(flag.convert("L").resize((32, 20))).mean())
+    hsv[..., 1] *= .80; hsv[..., 2] *= (.40 if bright > 150 else .50)  # white-heavy flags (Japan, Korea) go darker
+    cloth = Image.fromarray(hsv.clip(0, 255).astype(np.uint8), "HSV").convert("RGBA")
+    xs = np.linspace(0, 1, fw, dtype=np.float32)
+    alpha = (np.clip((1 - xs) / .32, 0, 1) ** 1.4 * 255).astype(np.uint8)
+    cloth.putalpha(Image.fromarray(np.tile(alpha[None, :], (H, 1)), "L"))
+    img.alpha_composite(cloth, (0, 0))
+    img = shade(img, "bottom", .35, .35, deep)
+    img = vignette(img, .34)
+    d = ImageDraw.Draw(img)
+    aw = int(W * .40)
+    f, lines, size = _fit_text(d, a["title"].upper(), "oswaldb", aw, int(H * .34), 2, cap=int(H * .24))
+    th = int(size * .98) * (len(lines) - 1) + (f.getbbox("H")[3] - f.getbbox("H")[1])
+    _put_text(img, lines, f, size, int(W * .05), (H - th) // 2, aw, (255, 255, 255), center=True, shadow=130)
+    return img
 
 
 def render_country(a: dict) -> Image.Image:
@@ -395,6 +485,8 @@ def render_country(a: dict) -> Image.Image:
     flag = a["flag"]
     if flag is None:
         return render_collage(a)
+    if W > H and a["posters"] and a["o"].get("bg_mode") != "backdrop":
+        return _country_landscape(a, flag)
     if a["o"].get("bg_mode") == "backdrop" and a["backdrops"]:
         bg = ImageOps.fit(a["backdrops"][0].convert("RGBA"), (W, H), Image.LANCZOS, centering=(.5, .4))
     else:
@@ -408,7 +500,8 @@ def render_country(a: dict) -> Image.Image:
     bg = vignette(bg, .55, 2.2)
     bg = shade(bg, "bottom", .82, .55)
     pad = int(W * .045) if W > H else int(W * .07)
-    o = a["o"] if W > H else {**a["o"], "text_size": a["o"].get("text_size") or (.15 if W == H else .12)}
+    o = a["o"] if W > H else {**a["o"], "text_size": a["o"].get("text_size") or (.17 if W == H else .14), "align": "center",
+                              "font": a["o"].get("font") if a["o"].get("font") not in ("", "oswald") else "oswaldb"}
     return draw_title(bg, a["title"], a["sub"], area=(pad, int(H * .55), W - 2 * pad if W <= H else int(W * .8), int(H * .38)),
                       anchor="bottom", max_lines=2, start=int(H * .15), o=o)
 
@@ -432,9 +525,10 @@ def render_person(a: dict) -> Image.Image:
         base.alpha_composite(pim, (0, 0))
         base = vignette(base, .40, 2.4)
         pad = int(W * .07)
-        oo = {**o, "text_color": o.get("text_color") if o.get("text_color") != (255, 255, 255) else (232, 232, 234),
-              "text_size": o.get("text_size") or (.10 if W == H else .085)}
-        return draw_title(base, a["title"], a["sub"], area=(pad, int(H * .64), W - 2 * pad, int(H * .29)), anchor="bottom",
+        oo = {**o, "text_color": o.get("text_color") if o.get("text_color") != (255, 255, 255) else (236, 236, 238),
+              "text_size": o.get("text_size") or (.115 if W == H else .095), "align": "center",
+              "font": o.get("font") if o.get("font") not in ("", "oswald") else "oswaldb"}
+        return draw_title(base, a["title"], a["sub"], area=(pad, int(H * .62), W - 2 * pad, int(H * .32)), anchor="bottom",
                           max_lines=2, o=oo)
     right = a.get("side") == "right"
     base = Image.new("RGBA", (W, H), (22, 22, 24, 255))
@@ -579,6 +673,169 @@ def _carousel_tall(a: dict, img: Image.Image, color: tuple[int, int, int], tiles
     return draw_title(img, a["title"], a["sub"], area=(bx, by, bw, bh), anchor="bottom", max_lines=2, o=oo)
 
 
+def _field(W: int, H: int, color: tuple[int, int, int], palette: str = "", seed: int = 0, flat: bool = False) -> Image.Image:
+    """Colour field for small tiles: the accent at the top melting into the deep base at the bottom, one soft light in
+    the upper left and fine grain.  flat=True (brand squares) keeps it close to the brand colour itself."""
+    base, acc = PALETTES[palette] if palette in PALETTES else _duo_from(color)
+    if flat:
+        acc = color
+        h, l, s_ = colorsys.rgb_to_hls(*(v / 255 for v in color))
+        base = tuple(int(v * 255) for v in colorsys.hls_to_rgb(h, max(0, l * .62), s_))
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    t = (yy / H) ** .9
+    b, a_ = np.array(base, np.float32), np.array(acc, np.float32)
+    arr = a_ + (b - a_) * t[..., None]
+    d = np.sqrt(((xx - W * .2) / (W * .9)) ** 2 + ((yy - H * .12) / (H * .7)) ** 2)
+    light = np.clip(1 - d, 0, 1) ** 2 * (.16 if flat else .22)
+    arr = arr + (255 - arr) * light[..., None] * .5
+    arr += np.random.default_rng(seed).normal(0, 2.6, (H, W, 1)).astype(np.float32)
+    return Image.fromarray(arr.clip(0, 255).astype(np.uint8), "RGB").convert("RGBA")
+
+
+def _fit_text(d: ImageDraw.ImageDraw, text: str, fname: str, aw: int, ah: int, max_lines: int = 2,
+              cap: int = 10_000) -> tuple[ImageFont.FreeTypeFont, list[str], int]:
+    """Largest font size at which `text` fits `aw`×`ah` in at most `max_lines` balanced lines."""
+    words = text.split()
+    splits = [[text]]
+    if max_lines >= 2 and len(words) > 1:
+        splits += [[" ".join(words[:i]), " ".join(words[i:])] for i in range(1, len(words))]
+    best = None
+    for lines in splits:
+        lo, hi = 8, min(cap, ah)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            f = _font(mid, fname)
+            asc, desc = f.getmetrics()
+            ok = all(d.textlength(l, font=f) <= aw for l in lines) and len(lines) * mid * 1.0 <= ah
+            lo, hi = (mid, hi) if ok else (lo, mid - 1)
+        if best is None or lo > best[2] * 1.12:  # prefer one line unless two lines are clearly bigger
+            best = (_font(lo, fname), lines, lo)
+    return best
+
+
+def _put_text(img: Image.Image, lines: list[str], f: ImageFont.FreeTypeFont, size: int, x: int, y: int, aw: int,
+              color: tuple[int, int, int], center: bool = False, shadow: int = 0) -> int:
+    """Draw lines from the top of their caps at y; returns the bottom y."""
+    d = ImageDraw.Draw(img)
+    top_off = f.getbbox("H")[1]
+    lh = int(size * .98)
+    if shadow:
+        sh = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        sd = ImageDraw.Draw(sh)
+    for i, l in enumerate(lines):
+        lw = d.textlength(l, font=f)
+        lx = x + int((aw - lw) / 2) if center else x
+        ly = y + i * lh - top_off
+        if shadow:
+            sd.text((lx + 2, ly + 4), l, font=f, fill=(0, 0, 0, shadow))
+        else:
+            d.text((lx, ly), l, font=f, fill=color + (255,))
+    if shadow:
+        img.alpha_composite(sh.filter(ImageFilter.GaussianBlur(max(3, size // 30))))
+        return _put_text(img, lines, f, size, x, y, aw, color, center, 0)
+    return y + (len(lines) - 1) * lh + (f.getbbox("H")[3] - top_off)
+
+
+def _fan(img: Image.Image, tiles: list[Image.Image], cx: float, top: float, w: float, seed: int,
+         n: int = 3, spread: float = .52, tilt: float = 8.0) -> None:
+    """A fan of n posters: the middle one upright and largest, the others smaller, tilted and tucked behind it."""
+    if not tiles:
+        return
+    W, H = img.size
+    rnd = random.Random(seed)
+    pool = tiles[:]
+    k = rnd.randrange(len(pool))
+    pick = [pool[(k + i) % len(pool)] for i in range(min(n, len(pool)))]
+    tw = int(W * w); th = int(tw * 1.5)
+    order = [(1, -1), (2, 1)] if len(pick) >= 3 else ([(1, 1)] if len(pick) == 2 else [])
+    for idx, side in order:  # back tiles first
+        sw, shh = int(tw * .84), int(th * .84)
+        t = rounded_tile(pick[idx], sw, shh, int(sw * .06))
+        t = t.rotate(-tilt * side, resample=Image.BICUBIC, expand=True)
+        px = int(W * cx + side * tw * spread - t.width / 2)
+        py = int(H * top + th * .10)
+        sh = Image.new("RGBA", (t.width + 80, t.height + 80), (0, 0, 0, 0))
+        sh.paste((0, 0, 0, 120), (40, 52), t.getchannel("A"))
+        img.alpha_composite(sh.filter(ImageFilter.GaussianBlur(16)), (px - 40, py - 40))
+        dim = Image.new("RGBA", t.size, (0, 0, 0, 0)); dim.putalpha(t.getchannel("A").point(lambda v: v * 38 // 100))
+        img.alpha_composite(t, (px, py)); img.alpha_composite(dim, (px, py))
+    t = rounded_tile(pick[0], tw, th, int(tw * .06))
+    px, py = int(W * cx - tw / 2), int(H * top)
+    sh = Image.new("RGBA", (tw + 100, th + 100), (0, 0, 0, 0))
+    sh.paste((0, 0, 0, 150), (50, 64, tw + 50, th + 64))
+    img.alpha_composite(sh.filter(ImageFilter.GaussianBlur(20)), (px - 50, py - 50))
+    img.alpha_composite(t, (px, py))
+
+
+def _clean_tall(a: dict, color: tuple[int, int, int], tiles: list[Image.Image]) -> Image.Image:
+    """Poster (2:3) and square covers, after the fusion-starter-kit widgets: one colour field, one subject, one line
+    of text.  Square + logo: the logo alone on the brand colour.  Poster + logo: logo in the top third, a fan of three
+    posters below.  No logo: the title huge across the top (condensed, bold), the poster fan underneath."""
+    W, H = a["size"]
+    o = a["o"]
+    sq = W == H
+    logo = a.get("logo")
+    brand = bool(a.get("brand_id")) or (a["color"] is not None)
+    img = _field(W, H, color, o.get("palette", ""), a.get("seed", 0), flat=logo is not None)
+    pad = int(W * .07)
+    field_top = img.getpixel((W // 2, int(H * .1)))[:3]
+    if logo is not None:
+        logo = trim(logo)
+        logo = whiten(logo) if a["logo_mode"] == "white" else ink(logo, field_top, a["logo_mode"])
+        if a["logo_mode"] == "auto":  # a mixed-tone mark kept as-is can still sink into the field (Sony on teal)
+            px = np.asarray(logo.convert("RGBA")).astype(np.float32)
+            m = px[..., 3] > 128
+            if m.sum() > 50:
+                ml = float((px[..., :3][m] @ np.array([.2126, .7152, .0722], dtype=np.float32)).mean())
+                if abs(ml - _lum(field_top)) < 70:
+                    shape_a = logo.getchannel("A")
+                    logo = Image.new("RGBA", logo.size, (20, 20, 22, 255) if _lum(field_top) > 175 else (255, 255, 255, 255))
+                    logo.putalpha(shape_a)
+        ar = logo.width / max(1, logo.height)
+        if sq:
+            # the logo alone, centred; wide wordmarks get 70% of the width, compact marks 46% of the height
+            lw = min(W * .70 * o["logo_scale"], H * .46 * o["logo_scale"] * ar)
+            lg = logo.resize((max(1, int(lw)), max(1, int(lw / ar))), Image.LANCZOS)
+            _band_logo(img, lg, ((W - lg.width) // 2, (H - lg.height) // 2, lg.width, lg.height), True)
+            return vignette(img, .22)
+        if not tiles:  # nothing to fan: the logo alone, centred, as on the square
+            lw = min(W * .74 * o["logo_scale"], H * .30 * o["logo_scale"] * ar)
+            lg = logo.resize((max(1, int(lw)), max(1, int(lw / ar))), Image.LANCZOS)
+            _band_logo(img, lg, ((W - lg.width) // 2, (H - lg.height) // 2, lg.width, lg.height), True)
+            return vignette(img, .22)
+        _fan(img, tiles, .5, .40, .52, a["seed"])
+        img = shade(img, "bottom", .55, .25, tuple(int(v * .35) for v in color))
+        lw = min(W * .74 * o["logo_scale"], H * (.19 if ar > 2.2 else .25) * o["logo_scale"] * ar)
+        lg = logo.resize((max(1, int(lw)), max(1, int(lw / ar))), Image.LANCZOS)
+        _band_logo(img, lg, ((W - lg.width) // 2, int(H * .205) - lg.height // 2, lg.width, lg.height), True)
+        return vignette(img, .25)
+    title = (a.get("title") or "").strip()
+    one_word = len(title.split()) == 1
+    text = title.upper() if (one_word and not any(ch.isdigit() for ch in title)) or o.get("case") == "upper" else title
+    fname = o.get("font") if o.get("font") not in ("", "oswald") else "oswaldb"
+    tc = (24, 22, 28) if _lum(field_top) > 175 else (255, 255, 255)
+    d = ImageDraw.Draw(img)
+    if not tiles:  # no posters (live channels, empty lists): the title alone, centred in the frame
+        f, lines, size = _fit_text(d, text, fname, W - 2 * pad, int(H * (.42 if sq else .34)), 2, cap=int(H * (.26 if sq else .2)))
+        th = int(size * .98) * (len(lines) - 1) + (f.getbbox("H")[3] - f.getbbox("H")[1])
+        _put_text(img, lines, f, size, pad, (H - th) // 2, W - 2 * pad, tc, center=True)
+        return vignette(img, .22)
+    if sq:
+        f, lines, size = _fit_text(d, text, fname, W - 2 * pad, int(H * .30), 2, cap=int(H * .26))
+        bottom = _put_text(img, lines, f, size, pad, int(H * .075), W - 2 * pad, tc, center=True)
+        top = max(.40, bottom / H + .06)
+        _fan(img, tiles, .5, top, .36, a["seed"], spread=.66)
+    else:
+        f, lines, size = _fit_text(d, text, fname, W - 2 * pad, int(H * .27), 2, cap=int(H * .22))
+        bottom = _put_text(img, lines, f, size, pad, int(H * .06), W - 2 * pad, tc, center=True)
+        top = max(.30, bottom / H + .05)
+        _fan(img, tiles, .5, top, .56, a["seed"], spread=.50)
+    if a.get("sub"):
+        sf = _font(int(H * .032), "inter")
+        ImageDraw.Draw(img).text((pad, H - pad - int(H * .032)), a["sub"].upper(), font=sf, fill=tc + (220,))
+    return vignette(img, .22)
+
+
 def render_carousel(a: dict) -> Image.Image:
     """The carousel look: the subject's own art on one side (a logo, a portrait chip, or just text), a tilted grid of
     posters (or 16:9 stills with tile=wide) on the other.  Every visual choice has a query option, see COVERS.md."""
@@ -594,8 +851,10 @@ def render_carousel(a: dict) -> Image.Image:
              (tuple(int(v * .82) for v in lc) if lc else None) or
              (PALETTES[o["palette"]][1] if o.get("palette") in PALETTES else None) or rich_color(a["title"]))
     img = _background(a, color)
-    if W <= H:  # poster and square: posters fill the top, title (or logo) in a scrimmed band at the bottom
-        return _carousel_tall(a, img, color, tiles, wide)
+    if W <= H:  # poster and square: one idea per tile (layout=grid keeps the full tilted grid with a bottom band)
+        if o.get("layout") == "grid":
+            return _carousel_tall(a, img, color, tiles, wide)
+        return _clean_tall(a, color, tiles)
     place = o["carousel"] if o["carousel"] in ("right", "left", "full") else "right"
     tw = int((H if land else W) * (o["tile_w"] or ((.52 if wide else .34) if land else (.56 if wide else .34))))
     cx = o["cx"] or {"right": (.83 if wide else .78), "left": .22, "full": .5}[place]
@@ -925,9 +1184,12 @@ async def _assemble(client, key: str, q: dict) -> dict:
     if q.get("subject"):
         extra, sub_logo, sub_portrait = await _subject(client, key, q)
         q = {**extra, **q}  # explicit params win over what the subject implies
+    if style == "country" and W > H and q.get("country") and not any(q.get(k) for k in ("items", "discover", "trending", "mdblist", "collection", "catalog")):
+        # landscape country covers carry a carousel of that country's own films
+        q = {**q, "discover": f"movie:with_origin_country={q['country'].upper()}&sort_by=popularity.desc&vote_count.gte=80"}
     items = await _resolve_items(client, key, q)
     posters: list[Image.Image] = []
-    if style in ("collage", "brand", "carousel"):
+    if style in ("collage", "brand", "carousel") or (style == "country" and W > H):
         wide_tiles = q.get("tile") == "wide"  # 16:9 stills / backdrops instead of posters
         urls = []
         for i in items:
@@ -1012,7 +1274,7 @@ async def _assemble(client, key: str, q: dict) -> dict:
 _QUERY_KEYS = ("style", "title", "sub", "shape", "items", "discover", "trending", "mdblist", "collection", "person", "name", "subject", "tile", "catalog",
                "font", "text_color", "text_size", "align", "case", "shadow", "bg_color2", "bg_img", "vignette", "shade",
                "angle", "tile_w", "carousel_x", "logo_scale", "carousel", "logo_title", "lighting", "look", "chip", "side", "bg_mode", "title_logo", "logo_query", "backdrop_query", "palette", "text", "brand", "logo",
-               "logo_mode", "color", "bg", "country", "seed", "ttl")
+               "logo_mode", "color", "bg", "country", "seed", "ttl", "layout", "country_look")
 
 
 @router.get("/cover")

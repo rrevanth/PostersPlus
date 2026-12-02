@@ -7,6 +7,10 @@
 **Subject art:** `logo=<image url>` or `brand=network:<id>|company:<id>|search:<name>`; `logo_mode=white|color`, `logo_scale=0.3-2`, `logo_title=1` (title under the logo), person portrait chip from `subject=person:` / `style=person&name=`.
 **Style:** `style=carousel` (default layout: art or title on one side, tilted poster grid on the other), `fanart` (one text-free backdrop), `person` (large portrait), `country` (+ `country=IN`, backdrop and flag chip), `collage`/`brand` (aliases of carousel).
 **Layout:** `shape=landscape|poster|square`, `carousel=right|left|full`, `tile=poster|wide` (16:9 stills/backdrops), `tile_w` (fraction of height), `angle` (-45..45), `carousel_x` (0-1).
+
+**Poster and square (`layout=clean`, default):** one idea per tile. Square + logo (brand/network/studio): the logo alone, centred on the brand colour. Poster + logo: logo in the top third, a fan of three posters below. No logo: the title huge across the top in condensed bold (Oswald Bold, one-word titles in capitals, centred, auto-fit to the width, two lines max), a three-poster fan underneath. Person, country and fanart titles/logos are centred in Oswald too. `layout=grid` restores the full tilted grid with a bottom title band. Landscape is unaffected.
+
+**Country landscape:** the flag waved like cloth and darkened as the ground of the left ~45%, the name in bold Oswald capitals, a tilted carousel of that country's films on the right (TMDB discover `with_origin_country=<country>` by popularity unless the recipe gives its own source). `country_look=wash` instead uses the flag's colours as a duotone wash with a small flag chip above the title. `bg_mode=backdrop` keeps the old full-bleed look. Poster and square country covers are unchanged.
 **Text:** `title`, `sub`, `font=inter|manrope|montserrat|bebas|barlow|exo|fira|serif|almarai`, `case=upper|title`, `text_color=#hex`, `text_size` (fraction of the text box), `align=left|center`, `shadow=0|1`.
 **Background:** `color=#hex` (default: from the posters' hue), `bg_color2=#hex` (gradient end), `bg_img=<url>` (blurred, tinted), `vignette=0-1`, `shade=0-1`.
 
