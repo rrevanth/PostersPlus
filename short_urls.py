@@ -1,8 +1,8 @@
 """Short preset URLs:  /p/<preset>/<type>/<id>.jpg?shape=poster|landscape
 
 <preset> is an operator preset (Admin > Presets, or the configurator's "save to operator"), addressed by its
-12-hex id (what the instance hands out, hard to guess) or by a name slug (`Hoard Tinted` -> `hoard-tinted`,
-`_` and `-` are interchangeable).  The preset holds the render settings (title ids, keys and tokens were already
+12-hex id (what the instance hands out, hard to guess). Name slugs (`Hoard Tinted` -> `hoard-tinted`) only work with
+SHORT_URL_BY_NAME=1 (off by default, so a public link cannot be guessed from the preset name).  The preset holds the render settings (title ids, keys and tokens were already
 stripped when it was saved); the URL supplies the title, so a catalog needs only
     https://<host>/p/<preset>/{type}/{id}.jpg            and   ...?shape=landscape
 <id> may be an IMDb id (tt123), `tmdb:123` / a bare TMDB id, or any Stremio id (kitsu:1, mal:1, anilist:1, tvdb:1).
@@ -11,6 +11,7 @@ it serves exactly what the operator chose to publish.
 """
 from __future__ import annotations
 
+import os
 import re
 from urllib.parse import parse_qsl
 
@@ -28,13 +29,16 @@ def _slug(text: str) -> str:
 
 
 def _find(items: list[dict], key: str) -> dict | None:
-    k = _slug(key)
+    # ID only: the 12-hex preset id is unguessable, the name slug (`hoard`) is not. Name lookup stays available
+    # for operators who want it via SHORT_URL_BY_NAME=1.
     for p in items:
         if p.get("id") == key:
             return p
-    for p in items:
-        if _slug(p.get("name")) == k:
-            return p
+    if os.environ.get("SHORT_URL_BY_NAME") == "1":
+        k = _slug(key)
+        for p in items:
+            if _slug(p.get("name")) == k:
+                return p
     return None
 
 
