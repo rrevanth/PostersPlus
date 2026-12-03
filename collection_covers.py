@@ -110,7 +110,8 @@ def _opts(q: dict) -> dict:
         "angle": _num(q.get("angle"), 20, -45, 45), "tile_w": _num(q.get("tile_w"), 0, .15, .8),
         "cx": _num(q.get("carousel_x"), 0, 0, 1), "logo_scale": _num(q.get("logo_scale"), 1, .3, 2),
         "chip": q.get("chip") == "1", "bg_mode": q.get("bg_mode", ""), "carousel": q.get("carousel", "right"), "lighting": q.get("lighting", "studio"), "palette": q.get("palette", ""),
-        "layout": q.get("layout", "clean"), "country_look": q.get("country_look", ""), "cascade": q.get("text") == "behind", "cascade_auto": q.get("text", "auto") == "auto",
+        "layout": q.get("layout", "clean"), "country_look": q.get("country_look", ""), "cascade": q.get("text") == "behind", "cascade_auto": q.get("text", "auto") == "auto", "tmode": q.get("text", ""),
+        "fit": _num(q.get("fit"), .40, .25, .75), "overlap": q.get("overlap") == "1", "scrim": _num(q.get("scrim"), .55, 0, 1),
     }
 
 
@@ -737,7 +738,7 @@ def _put_text(img: Image.Image, lines: list[str], f: ImageFont.FreeTypeFont, siz
 
 
 def _fan(img: Image.Image, tiles: list[Image.Image], cx: float, top: float, w: float, seed: int,
-         n: int = 3, spread: float = .52, tilt: float = 8.0) -> None:
+         n: int = 3, spread: float = .52, tilt: float = 8.0, ratio: float = 1.5) -> None:
     """A fan of n posters: the middle one upright and largest, the others smaller, tilted and tucked behind it."""
     if not tiles:
         return
@@ -746,7 +747,7 @@ def _fan(img: Image.Image, tiles: list[Image.Image], cx: float, top: float, w: f
     pool = tiles[:]
     k = rnd.randrange(len(pool))
     pick = [pool[(k + i) % len(pool)] for i in range(min(n, len(pool)))]
-    tw = int(W * w); th = int(tw * 1.5)
+    tw = int(W * w); th = int(tw * ratio)
     order = [(1, -1), (2, 1)] if len(pick) >= 3 else ([(1, 1)] if len(pick) == 2 else [])
     for idx, side in order:  # back tiles first
         sw, shh = int(tw * .84), int(th * .84)
@@ -867,17 +868,48 @@ def render_carousel(a: dict) -> Image.Image:
         cols = range(-2, 1) if place == "left" else range(-1, 2)
     words = (a.get("title") or "").split()
     short = bool(words) and len("".join(words)) <= 12 and len(words) <= 3
+    if o["tmode"] in ("over", "stack") and land and a.get("logo") is None:
+        # text=over : full-size title drawn AFTER the posters, on a dark scrim + glow that fades out across them, so no letter is hidden.
+        # text=stack: full-size title left, three 16:9 cards stacked (fan) on the right; nothing overlaps.
+        dark = tuple(int(v * .30) for v in color)
+        tsz = o["text_size"] or .30
+        big = dict(o, text_size=tsz, shadow=True, font=o.get("font") or "oswald")
+        area = (int(W * .05), 0, int(W * (.62 if o["tmode"] == "over" else .50)), H)
+        if o["tmode"] == "over":
+            img.alpha_composite(tilted_grid(tiles, W, H, tile_w=tw, cols=range(-1, 2), angle=o["angle"], centre=(o["cx"] or .84, cy),
+                                            seed=a["seed"], ratio=9 / 16 if wide else 1.5))
+            img = shade(img, "left", o["scrim"] if o["scrim"] > .55 else .90, .78, dark)
+        else:
+            cw = .38; th_f = cw * (9 / 16) * W / H
+            _fan(img, tiles, .735, max(.04, (1 - th_f) / 2 - .04), cw, a["seed"], spread=.66, tilt=9.0, ratio=9 / 16)
+            img = shade(img, "left", .35, .5, dark)
+        img = img.convert("RGBA")
+        glow = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        draw_title(glow, a["title"], a["sub"], area=area, anchor="mid", max_lines=2, o=dict(big, text_color=(0, 0, 0), shadow=False))
+        halo = glow.filter(ImageFilter.GaussianBlur(max(10, int(H * .03))))
+        halo.putalpha(halo.getchannel("A").point(lambda v: min(255, v * 2)))
+        img.alpha_composite(halo)
+        img = draw_title(img, a["title"], a["sub"], area=area, anchor="mid", max_lines=2, o=big)
+        return vignette(img, o["vig"] if o["vig"] >= 0 else .32)
     if (o.get("cascade") or (o.get("cascade_auto") and short)) and land and a.get("logo") is None:
         # The title set very large on the ground layer; the poster grid then lands on top of its right part, so the
         # type reads as part of the picture.  Shadow off: the posters' own shadows give the depth.
-        big = dict(o, text_size=o["text_size"] or .30, shadow=False, font=o.get("font") or "oswald")
+        # Readability first: the title may take at most `fit` of the width (it shrinks to fit instead of running under
+        # the posters), sits on a soft dark scrim, and keeps its drop shadow; the grid starts just right of the last
+        # letter.  text=behind with overlap=1 brings the old look back (last letter slips under the first poster).
+        fit = o["fit"]
+        big = dict(o, text_size=o["text_size"] or .30, shadow=True, font=o.get("font") or "oswald")
+        probe = draw_title(Image.new("RGBA", (W, H)), a["title"], a["sub"], area=(int(W * .05), 0, int(W * .60), H), anchor="mid", max_lines=2, o=big)
+        if _LAST["w"] > W * fit and not o["overlap"]:
+            big["text_size"] = big["text_size"] * (W * fit) / _LAST["w"]
+        scrim_dark = tuple(int(v * .35) for v in color)
+        img = shade(img.convert("RGBA"), "left", o["scrim"], .62, scrim_dark)
         img = draw_title(img, a["title"], a["sub"], area=(int(W * .05), 0, int(W * .60), H), anchor="mid", max_lines=2, o=big)
         text_right = int(W * .05) + _LAST["w"]
-        # The rotated grid's leftmost tiles reach ~1.9 column widths left of its centre at mid-height; put that edge
-        # ~8% of a tile inside the title's last letter, so only the end of the word slips behind the posters.
+        # The rotated grid's leftmost tiles reach ~1.9 column widths left of its centre at mid-height.
         gw = tw * 1.075
-        cx_px = text_right - tw * .08 + gw * 1.9
-        cx_cascade = min(.95, max(.60, cx_px / W))
+        cx_px = text_right + (-tw * .08 if o["overlap"] else tw * .62) + gw * 1.9
+        cx_cascade = min(1.12 if not o["overlap"] else .95, max(.60, cx_px / W))
         img.alpha_composite(tilted_grid(tiles, W, H, tile_w=tw, cols=range(-1, 2), angle=o["angle"], centre=(cx_cascade, cy),
                                         seed=a["seed"], ratio=9 / 16 if wide else 1.5))
         return vignette(img, o["vig"] if o["vig"] >= 0 else .3)
@@ -1272,7 +1304,7 @@ async def _assemble(client, key: str, q: dict) -> dict:
 
 # ───────────────────────── route ─────────────────────────
 _QUERY_KEYS = ("style", "title", "sub", "shape", "items", "discover", "trending", "mdblist", "collection", "person", "name", "subject", "tile", "catalog",
-               "font", "text_color", "text_size", "align", "case", "shadow", "bg_color2", "bg_img", "vignette", "shade",
+               "font", "text_color", "text_size", "fit", "overlap", "scrim", "align", "case", "shadow", "bg_color2", "bg_img", "vignette", "shade",
                "angle", "tile_w", "carousel_x", "logo_scale", "carousel", "logo_title", "lighting", "look", "chip", "side", "bg_mode", "title_logo", "logo_query", "backdrop_query", "palette", "text", "brand", "logo",
                "logo_mode", "color", "bg", "country", "seed", "ttl", "layout", "country_look")
 

@@ -23,3 +23,10 @@
 - background `...?shape=background[&logo=1]`, logo `/p/<preset>/{type}/{id}.png?shape=logo`
 - episode thumbnail `...?shape=thumbnail&season={season}&episode={episode}` (TMDB still, S/E, episode name, runtime, rating)
 - also `/thumb?tmdb_id|imdb_id&season&episode` and `/backdrop?tmdb_id|imdb_id&type&logo=1` with the access key
+
+## Title and poster overlap (landscape carousel covers)
+Short titles use the "cascade" layout (a big title with the poster grid beside it). Options:
+- `text=over`: the title is drawn at full size AFTER the posters, on a dark gradient and glow that fade out across them, so no letter is ever hidden.
+- `text=stack`: full-size title on the left, three 16:9 cards stacked on the right (nothing overlaps).
+- default (`text=auto`): the title shrinks to `fit` (default 0.40 of the width), sits on a `scrim` (default 0.55) and the grid starts to its right.
+- `fit=0.25..0.75`, `scrim=0..1`, `overlap=1` (old look: last letter slips under the first poster).
