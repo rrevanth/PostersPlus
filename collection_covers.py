@@ -111,7 +111,7 @@ def _opts(q: dict) -> dict:
         "cx": _num(q.get("carousel_x"), 0, 0, 1), "logo_scale": _num(q.get("logo_scale"), 1, .3, 2),
         "chip": q.get("chip") == "1", "bg_mode": q.get("bg_mode", ""), "carousel": q.get("carousel", "right"), "lighting": q.get("lighting", "studio"), "palette": q.get("palette", ""),
         "layout": q.get("layout", "clean"), "country_look": q.get("country_look", ""), "cascade": q.get("text") == "behind", "cascade_auto": q.get("text", "auto") == "auto", "tmode": q.get("text", ""),
-        "fit": _num(q.get("fit"), .40, .25, .75), "overlap": q.get("overlap") == "1", "scrim": _num(q.get("scrim"), .55, 0, 1),
+        "fit": _num(q.get("fit"), .40, .25, .75), "overlap": q.get("overlap") == "1", "scrim": _num(q.get("scrim"), .55, 0, 1), "sliver": _num(q.get("sliver"), .028, 0, .2), "logo_pos": q.get("logo_pos", ""), "notitle": q.get("notitle") == "1",
     }
 
 
@@ -277,6 +277,7 @@ def draw_title(img: Image.Image, title: str, sub: str = "", *, area: tuple[int, 
         size -= 3
     lh = int(size * 1.02)
     _LAST["w"] = max((d.textlength(l, font=f) for l in lines), default=0)
+    _LAST["lines"] = len(lines)
     subh = max(int(cap * .25), int(size * .25)) if sub else 0
     block = lh * len(lines) + (subh + int(size * .18) if sub else 0)
     y = y0 + (ah - block) // 2 if anchor == "mid" else y0 + ah - block
@@ -365,6 +366,20 @@ def trim(im: Image.Image) -> Image.Image:
 # ───────────────────────── renderers ─────────────────────────
 
 
+def logo_halo(img: Image.Image, logo: Image.Image, pos: tuple[int, int]) -> Image.Image:
+    """Make a logo readable on any art: a wide soft dark halo, a tighter shadow, then the logo itself."""
+    x, y = pos
+    for blur, alpha, grow in ((26, 215, 14), (7, 205, 0)):
+        sh = Image.new("RGBA", (logo.width + 120, logo.height + 120), (0, 0, 0, 0))
+        a = logo.getchannel("A")
+        if grow:
+            a = a.filter(ImageFilter.MaxFilter(3)).resize(logo.size)
+        sh.paste((0, 0, 0, alpha), (60, 60 + (6 if blur < 10 else 0)), a)
+        img.alpha_composite(sh.filter(ImageFilter.GaussianBlur(blur)), (x - 60, y - 60))
+    img.alpha_composite(logo, (x, y))
+    return img
+
+
 def render_fanart(a: dict) -> Image.Image:
     """One backdrop, vignette + bottom shade, title lower-left (genres / decades / themes)."""
     W, H = a["size"]
@@ -373,8 +388,15 @@ def render_fanart(a: dict) -> Image.Image:
         return render_collage(a)
     img = ImageOps.fit(src.convert("RGBA"), (W, H), Image.LANCZOS, centering=(.5, .4))
     img = vignette(img, .38, 2.6)
-    img = shade(img, "bottom", .72, .5)
+    if a["o"].get("notitle"):  # clear art only: the image, a light vignette and nothing else
+        return img
+    img = shade(img, "bottom", .86 if a["o"].get("logo_pos") == "bottom" else .72, .55 if a["o"].get("logo_pos") == "bottom" else .5)
     pad = int(W * .045)
+    if a.get("logo") is not None and a["o"].get("logo_pos") == "bottom":  # logo centred at the bottom on a dark halo
+        lg = trim(a["logo"].convert("RGBA")); lg = whiten(lg) if a.get("logo_mode") == "white" else ink(lg, (30, 30, 36), a.get("logo_mode", "auto"))
+        sc = min(W * (.46 if W > H else .78) / lg.width, H * (.24 if W > H else .15) / lg.height)
+        lg = lg.resize((max(1, int(lg.width * sc)), max(1, int(lg.height * sc))), Image.LANCZOS)
+        return logo_halo(img, lg, ((W - lg.width) // 2, H - lg.height - int(H * .07)))
     if a.get("logo") is not None:  # the franchise's own title logo, lower-left, with a soft shadow
         lg = trim(a["logo"].convert("RGBA"))
         sc = min(W * .42 / lg.width, H * .28 / lg.height) if W > H else min(W * .78 / lg.width, H * .22 / lg.height)
@@ -665,7 +687,7 @@ def _carousel_tall(a: dict, img: Image.Image, color: tuple[int, int, int], tiles
             draw_title(img, a["title"], a["sub"], area=(bx, bottom + int(H * .015), bw, by + bh - bottom), o=o, max_lines=1)
         return img
     words = (a.get("title") or "").split()
-    short = bool(words) and len("".join(words)) <= 12 and len(words) <= 3
+    short = bool(words) and len("".join(words)) <= 24 and len(words) <= 4
     big = o.get("cascade") or short
     # text_size from a landscape recipe (fraction of the height) is far too big for a tall frame: use the band's scale
     oo = dict(o, text_size=(.19 if sq else .165) if big else (.12 if sq else .10))
@@ -867,7 +889,7 @@ def render_carousel(a: dict) -> Image.Image:
     if wide and land and place != "full":  # 16:9 tiles are wider, so one column fewer keeps the text side clear
         cols = range(-2, 1) if place == "left" else range(-1, 2)
     words = (a.get("title") or "").split()
-    short = bool(words) and len("".join(words)) <= 12 and len(words) <= 3
+    short = bool(words) and len("".join(words)) <= 24 and len(words) <= 4
     if o["tmode"] in ("over", "stack") and land and a.get("logo") is None:
         # text=over : full-size title drawn AFTER the posters, on a dark scrim + glow that fades out across them, so no letter is hidden.
         # text=stack: full-size title left, three 16:9 cards stacked (fan) on the right; nothing overlaps.
@@ -892,25 +914,27 @@ def render_carousel(a: dict) -> Image.Image:
         img = draw_title(img, a["title"], a["sub"], area=area, anchor="mid", max_lines=2, o=big)
         return vignette(img, o["vig"] if o["vig"] >= 0 else .32)
     if (o.get("cascade") or (o.get("cascade_auto") and short)) and land and a.get("logo") is None:
-        # The title set very large on the ground layer; the poster grid then lands on top of its right part, so the
-        # type reads as part of the picture.  Shadow off: the posters' own shadows give the depth.
-        # Readability first: the title may take at most `fit` of the width (it shrinks to fit instead of running under
-        # the posters), sits on a soft dark scrim, and keeps its drop shadow; the grid starts just right of the last
-        # letter.  text=behind with overlap=1 brings the old look back (last letter slips under the first poster).
-        fit = o["fit"]
-        big = dict(o, text_size=o["text_size"] or .30, shadow=True, font=o.get("font") or "oswald")
-        probe = draw_title(Image.new("RGBA", (W, H)), a["title"], a["sub"], area=(int(W * .05), 0, int(W * .60), H), anchor="mid", max_lines=2, o=big)
-        if _LAST["w"] > W * fit and not o["overlap"]:
-            big["text_size"] = big["text_size"] * (W * fit) / _LAST["w"]
-        scrim_dark = tuple(int(v * .35) for v in color)
-        img = shade(img.convert("RGBA"), "left", o["scrim"], .62, scrim_dark)
-        img = draw_title(img, a["title"], a["sub"], area=(int(W * .05), 0, int(W * .60), H), anchor="mid", max_lines=2, o=big)
+        # The original subtle look: the title set large on the ground layer, plain white Oswald with no shadow, and the poster grid lands on top of
+        # the END of the word so only a sliver of the last letter slips under the first card.  What changed: the grid now adapts to the title
+        # instead of the title shrinking.  A short title keeps the normal grid; a long one gets smaller cards pushed further right (the grid may bleed
+        # off the edge), so the overlap stays about `overlap_px` wide whatever the word length.  Title size is only reduced as a last resort.
+        big = dict(o, text_size=o["text_size"] or .30, shadow=False, font=o.get("font") or "oswald")
+        area = (int(W * .05), 0, int(W * .66), H)
+        probe = draw_title(Image.new("RGBA", (W, H)), a["title"], a["sub"], area=area, anchor="mid", max_lines=2, o=big)
+        sliver = int(W * o["sliver"]); gw_k = 1.075 * 1.9; right_cap = 1.12 * W
+        min_tw = int(H * .21)
         text_right = int(W * .05) + _LAST["w"]
-        # The rotated grid's leftmost tiles reach ~1.9 column widths left of its centre at mid-height.
-        gw = tw * 1.075
-        cx_px = text_right + (-tw * .08 if o["overlap"] else tw * .62) + gw * 1.9
-        cx_cascade = min(1.12 if not o["overlap"] else .95, max(.60, cx_px / W))
-        img.alpha_composite(tilted_grid(tiles, W, H, tile_w=tw, cols=range(-1, 2), angle=o["angle"], centre=(cx_cascade, cy),
+        edge = text_right - sliver + (int(W * .035) if _LAST.get("lines", 1) > 1 else 0)  # lower rows of the tilted grid reach further left than mid-height
+        tw_fit = int((right_cap - edge) / gw_k)          # biggest card width that still fits with the grid centre at right_cap
+        if tw_fit < min_tw and not o["overlap"]:        # even the smallest cards would swallow the word: shrink the title a little
+            scale = max(.78, ((right_cap - min_tw * gw_k) + sliver - int(W * .05)) / max(1, _LAST["w"]))
+            big["text_size"] = big["text_size"] * min(1.0, scale)
+            draw_title(Image.new("RGBA", (W, H)), a["title"], a["sub"], area=area, anchor="mid", max_lines=2, o=big)
+            text_right = int(W * .05) + _LAST["w"]; edge = text_right - sliver + (int(W * .035) if _LAST.get("lines", 1) > 1 else 0); tw_fit = int((right_cap - edge) / gw_k)
+        tw_use = max(min_tw, min(tw, tw_fit))
+        cx_cascade = min(1.12, max(.60, (edge + gw_k * tw_use) / W))
+        img = draw_title(img, a["title"], a["sub"], area=area, anchor="mid", max_lines=2, o=big)
+        img.alpha_composite(tilted_grid(tiles, W, H, tile_w=tw_use, cols=range(-1, 2), angle=o["angle"], centre=(cx_cascade, cy),
                                         seed=a["seed"], ratio=9 / 16 if wide else 1.5))
         return vignette(img, o["vig"] if o["vig"] >= 0 else .3)
     img.alpha_composite(tilted_grid(tiles, W, H, tile_w=tw, cols=cols, angle=o["angle"], centre=(cx, cy),
@@ -940,11 +964,14 @@ def render_carousel(a: dict) -> Image.Image:
     if logo is not None:
         logo = trim(logo)
         logo = whiten(logo) if a["logo_mode"] == "white" else ink(logo, color, a["logo_mode"])
-        sc = min(left_w / logo.width, (H * .30 * o["logo_scale"]) / logo.height)
+        low = o["logo_pos"] == "bottom" and land
+        sc = min(left_w / logo.width, (H * (.26 if low else .30) * o["logo_scale"]) / logo.height)
         logo = logo.resize((max(1, int(logo.width * sc)), max(1, int(logo.height * sc))), Image.LANCZOS)
         lx = x_text + (left_w - logo.width) // 2 if (o["align"] == "center" or place == "full") else x_text
         ly = (H - logo.height) // 2 if (land or place == "full") else int(H * .55)
-        img.alpha_composite(logo, (lx, ly))
+        if low: ly = H - logo.height - int(H * .07)  # logo_pos=bottom: centred at the bottom edge (use with carousel=full)
+        if low: logo_halo(img, logo, (lx, ly))
+        else: img.alpha_composite(logo, (lx, ly))
         if a["title"] and a.get("title_with_logo"):
             draw_title(img, a["title"], a["sub"], area=(x_text, ly + logo.height + 20, left_w, int(H * .2)), o=o, max_lines=2)
         return img
@@ -1267,13 +1294,13 @@ async def _assemble(client, key: str, q: dict) -> dict:
                 backdrops.append(bd)
                 break
     logo = sub_logo
-    if style in ("brand", "carousel") and logo is None:
+    if style in ("brand", "carousel", "fanart") and logo is None:
         if q.get("logo"):
             logo = _open(await _bytes(client, q["logo"]))
         elif q.get("brand"):
             logo = await _brand_logo(client, key, q["brand"])
     bgimg = _open(await _bytes(client, q["bg_img"])) if q.get("bg_img", "").startswith(("http://", "https://")) else None
-    if style == "fanart" and q.get("title_logo") and logo is None:
+    if style in ("fanart", "carousel", "brand") and q.get("title_logo") and logo is None:
         logo = await _title_logo(client, key, q.get("logo_query") or q.get("title", ""), q.get("title_logo"))
     portrait = sub_portrait
     if style == "person":
@@ -1304,7 +1331,7 @@ async def _assemble(client, key: str, q: dict) -> dict:
 
 # ───────────────────────── route ─────────────────────────
 _QUERY_KEYS = ("style", "title", "sub", "shape", "items", "discover", "trending", "mdblist", "collection", "person", "name", "subject", "tile", "catalog",
-               "font", "text_color", "text_size", "fit", "overlap", "scrim", "align", "case", "shadow", "bg_color2", "bg_img", "vignette", "shade",
+               "font", "text_color", "text_size", "fit", "overlap", "scrim", "sliver", "logo_pos", "notitle", "align", "case", "shadow", "bg_color2", "bg_img", "vignette", "shade",
                "angle", "tile_w", "carousel_x", "logo_scale", "carousel", "logo_title", "lighting", "look", "chip", "side", "bg_mode", "title_logo", "logo_query", "backdrop_query", "palette", "text", "brand", "logo",
                "logo_mode", "color", "bg", "country", "seed", "ttl", "layout", "country_look")
 

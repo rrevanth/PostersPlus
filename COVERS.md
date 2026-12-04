@@ -30,3 +30,9 @@ Short titles use the "cascade" layout (a big title with the poster grid beside i
 - `text=stack`: full-size title on the left, three 16:9 cards stacked on the right (nothing overlaps).
 - default (`text=auto`): the title shrinks to `fit` (default 0.40 of the width), sits on a `scrim` (default 0.55) and the grid starts to its right.
 - `fit=0.25..0.75`, `scrim=0..1`, `overlap=1` (old look: last letter slips under the first poster).
+
+## Single-image franchise covers and logo halo
+- `style=fanart` + `logo_pos=bottom`: one textless backdrop (`backdrop_query`, a title name) and the franchise logo (`title_logo=movie|tv` + `logo_query`, or `brand=search:<company>`) centred at the bottom on a dark halo. Poster and square crop the same backdrop.
+- `notitle=1`: clear art only (no logo, no text).
+- Any carousel cover with a logo and `logo_pos=bottom` (usually with `carousel=full`) gets the same halo (`logo_halo`), so logos stay readable on busy card grids.
+- `sliver` (default 0.028): how much of the last letter of a big title may slip under the first card; the grid shrinks and moves right for long titles.
